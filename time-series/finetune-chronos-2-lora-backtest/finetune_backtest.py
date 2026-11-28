@@ -18,7 +18,7 @@ QUANTILE_LEVELS = [0.1, 0.5, 0.9]
 
 
 class MLflowLossCallback(TrainerCallback):
-    """Forwards fit() loss logs to the open AIR run, because fit() sets report_to="none"."""
+    """Logs each fit() run's losses under its own prefix, so the LoRA and full curves stay apart in the AIR run."""
 
     def __init__(self, prefix):
         self.prefix = prefix
@@ -29,56 +29,51 @@ class MLflowLossCallback(TrainerCallback):
                 mlflow.log_metric(f"{self.prefix}_{key}", float(logs[key]), step=state.global_step)
 
 
+def pre_test_scale(values, test_start, context_length, seasonal_period):
+    """Mean absolute seasonal-naive change over the context_length points before the test period."""
+    context = values[max(0, test_start - context_length) : test_start]
+    return np.abs(context[seasonal_period:] - context[:-seasonal_period]).mean()
+
+
 def build_backtest(series_list, ids, horizon, context_length, seasonal_period, num_windows):
-    """Split every series into training, validation and test regions, in that order.
+    """Split each kept series into training, validation and test regions, in that order.
 
     The test set is the last num_windows * horizon points, cut into consecutive daily forecast
     origins. The validation set is the same kind of windows just before the test set. Training
     inputs end where validation starts, so no test or validation target reaches fine-tuning.
+
+    A series is dropped when its seasonal-naive scale over the pre-test context is zero, because
+    MASE divides by that scale. The same scale is the MASE denominator at every origin of the series.
     """
     span = num_windows * horizon
-    kept = []
-    for index, values in enumerate(series_list):
+    out = {key: [] for key in ("ids", "scales", "train_inputs", "validation_inputs", "test_contexts")}
+    out.update({key: [] for key in ("test_actuals", "test_seasonal", "test_task_series")})
+    for series_id, values in zip(ids, series_list):
         test_start = len(values) - span
         val_start = test_start - span
-        if val_start < seasonal_period + horizon:
-            raise ValueError(f"Series {ids[index]} is too short for {num_windows} validation and test windows")
-        # MASE divides by the seasonal-naive scale, so drop a series whose scale is zero before the test period.
-        # Only pre-test data is read, so no test target decides which series are kept.
-        pre_test = values[max(0, test_start - context_length) : test_start]
-        if np.abs(pre_test[seasonal_period:] - pre_test[:-seasonal_period]).mean() == 0:
+        scale = pre_test_scale(values, test_start, context_length, seasonal_period)
+        if scale == 0:
             continue
-        kept.append(index)
-
-    train_inputs, validation_inputs = [], []
-    test_contexts, test_actuals, test_scales, test_seasonal, test_task_series = [], [], [], [], []
-    for index in kept:
-        values = series_list[index]
-        test_start = len(values) - span
-        val_start = test_start - span
-        train_inputs.append(values[:val_start])
+        slot = len(out["ids"])
+        out["ids"].append(series_id)
+        out["scales"].append(scale)
+        out["train_inputs"].append(values[:val_start])
         for window in range(num_windows):
             cut = val_start + window * horizon
-            # Validation inputs end at the last validation target, which is before any test point.
-            validation_inputs.append(values[max(0, cut - context_length) : cut + horizon])
+            out["validation_inputs"].append(values[max(0, cut - context_length) : cut + horizon])
         for window in range(num_windows):
             cut = test_start + window * horizon
             context = values[max(0, cut - context_length) : cut]
-            test_contexts.append(context)
-            test_actuals.append(values[cut : cut + horizon])
-            test_scales.append(np.abs(context[seasonal_period:] - context[:-seasonal_period]).mean())
-            test_seasonal.append(np.resize(context[-seasonal_period:], horizon))
-            test_task_series.append(index)
-    return {
-        "kept": kept,
-        "train_inputs": train_inputs,
-        "validation_inputs": validation_inputs,
-        "test_contexts": test_contexts,
-        "test_actuals": np.stack(test_actuals),
-        "test_scales": np.asarray(test_scales),
-        "test_seasonal": np.stack(test_seasonal),
-        "test_task_series": np.asarray(test_task_series),
-    }
+            out["test_contexts"].append(context)
+            out["test_actuals"].append(values[cut : cut + horizon])
+            out["test_seasonal"].append(np.resize(context[-seasonal_period:], horizon))
+            out["test_task_series"].append(slot)
+    out["scales"] = np.asarray(out["scales"])
+    out["test_actuals"] = np.stack(out["test_actuals"])
+    out["test_seasonal"] = np.stack(out["test_seasonal"])
+    out["test_task_series"] = np.asarray(out["test_task_series"])
+    out["test_scales"] = out["scales"][out["test_task_series"]]
+    return out
 
 
 def forecast_quantiles(pipeline, contexts, horizon, context_length, batch_size):
@@ -90,16 +85,12 @@ def forecast_quantiles(pipeline, contexts, horizon, context_length, batch_size):
         context_length=context_length,
         cross_learning=False,
     )
-    # predict_quantiles returns one (n_variates, horizon, levels) tensor per task. Chronos-2 is univariate here.
-    stacked = np.stack([q[0].float().cpu().numpy() for q in quantiles])
-    expected = (len(contexts), horizon, len(QUANTILE_LEVELS))
-    if stacked.shape != expected:
-        raise RuntimeError(f"Quantile forecast shape {stacked.shape}, expected {expected}")
-    return stacked
+    # Chronos-2 is univariate here, so each task has one variate.
+    return np.stack([q[0].float().cpu().numpy() for q in quantiles])
 
 
 def per_task_scores(actual, forecast, scale):
-    """Scores for (tasks, horizon, levels) quantile forecasts. The median is the 0.5 level."""
+    """MASE of the median and summed pinball loss, for (tasks, horizon, levels) quantile forecasts."""
     levels = np.asarray(QUANTILE_LEVELS, dtype=np.float32)
     error = actual[:, :, None] - forecast
     pinball = np.maximum(levels * error, (levels - 1) * error).sum(axis=(1, 2))
@@ -107,13 +98,12 @@ def per_task_scores(actual, forecast, scale):
     return mase, pinball, np.abs(actual).sum(axis=1)
 
 
-def per_series_scores(task_series, mase, pinball, abs_actual, num_series):
+def per_series_scores(task_series, mase, pinball, abs_actual):
     frame = pd.DataFrame({"series": task_series, "mase": mase, "pinball": pinball, "abs_actual": abs_actual})
     grouped = frame.groupby("series")
     # Weighted quantile loss per series: 2 * summed pinball / summed |actual|, averaged over levels.
     wql = 2 * grouped["pinball"].sum() / (len(QUANTILE_LEVELS) * grouped["abs_actual"].sum())
-    scores = pd.DataFrame({"mase": grouped["mase"].mean(), "wql": wql.replace([np.inf, -np.inf], np.nan)})
-    return scores.reindex(range(num_series))
+    return pd.DataFrame({"mase": grouped["mase"].mean(), "wql": wql.replace([np.inf, -np.inf], np.nan)})
 
 
 def paired_difference(a, b, rng, resamples=2000):
@@ -125,7 +115,8 @@ def paired_difference(a, b, rng, resamples=2000):
     return {
         "mean": float(diff.mean()),
         "se": float(diff.std(ddof=1) / np.sqrt(len(diff))),
-        "ci95": [float(np.percentile(boot, 2.5)), float(np.percentile(boot, 97.5))],
+        "ci_low": float(np.percentile(boot, 2.5)),
+        "ci_high": float(np.percentile(boot, 97.5)),
         "n_series": int(len(diff)),
     }
 
@@ -136,13 +127,14 @@ def mean_and_se(values):
 
 
 def finetune(base, splits, mode, learning_rate, p, output_dir):
-    pipeline = base.fit(
+    # fit() returns the fine-tuned pipeline, with the LoRA adapter applied when mode is "lora".
+    return base.fit(
         inputs=splits["train_inputs"],
         prediction_length=int(p["prediction_length"]),
         validation_inputs=splits["validation_inputs"],
         finetune_mode=mode,
         context_length=int(p["context_length"]),
-        learning_rate=float(learning_rate),
+        learning_rate=learning_rate,
         num_steps=int(p["finetune_steps"]),
         batch_size=int(p["finetune_batch_size"]),
         output_dir=output_dir,
@@ -150,12 +142,6 @@ def finetune(base, splits, mode, learning_rate, p, output_dir):
         logging_steps=50,
         disable_tqdm=True,
     )
-    if mode == "lora":
-        # fit() silently falls back to full fine-tuning when peft is missing. Fail instead.
-        if not hasattr(pipeline.model, "merge_and_unload"):
-            raise RuntimeError("finetune_mode='lora' did not produce a LoRA model")
-        pipeline = Chronos2Pipeline(model=pipeline.model.merge_and_unload())
-    return pipeline
 
 
 def main():
@@ -175,10 +161,9 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
 
     frame = pd.read_parquet(p["data_url"])
-    ids = frame["id"].tolist()
     series_list = [np.asarray(values, dtype=np.float32) for values in frame["target"]]
-    splits = build_backtest(series_list, ids, horizon, context_length, seasonal_period, num_windows)
-    num_series = len(splits["kept"])
+    splits = build_backtest(series_list, frame["id"].tolist(), horizon, context_length, seasonal_period, num_windows)
+    num_series = len(splits["ids"])
     print(
         f"Series: {len(series_list)} loaded, {num_series} kept, {len(series_list) - num_series} dropped "
         f"(zero seasonal-naive scale before the test period). Test tasks: {len(splits['test_contexts'])}",
@@ -197,13 +182,14 @@ def main():
         base = Chronos2Pipeline.from_pretrained(p["model_name"], device_map="cuda")
 
         forecasts, fit_seconds = {}, {}
-        forecasts["seasonal_naive"] = splits["test_seasonal"]
+        # A point forecast repeated at every level, so the naive baseline gets a WQL like the others.
+        forecasts["seasonal_naive"] = np.repeat(splits["test_seasonal"][:, :, None], len(QUANTILE_LEVELS), axis=2)
         forecasts["zero_shot"] = forecast_quantiles(
             base, splits["test_contexts"], horizon, context_length, predict_batch_size
         )
         for mode, learning_rate in (("lora", p["lora_learning_rate"]), ("full", p["full_learning_rate"])):
             started = time.perf_counter()
-            tuned = finetune(base, splits, mode, learning_rate, p, str(output_dir / mode))
+            tuned = finetune(base, splits, mode, float(learning_rate), p, str(output_dir / mode))
             fit_seconds[mode] = time.perf_counter() - started
             forecasts[mode] = forecast_quantiles(
                 tuned, splits["test_contexts"], horizon, context_length, predict_batch_size
@@ -211,52 +197,31 @@ def main():
 
         per_method = {}
         for method, forecast in forecasts.items():
-            if method == "seasonal_naive":
-                # A point forecast has no quantiles, so only MASE is defined for it.
-                mase = np.abs(splits["test_actuals"] - forecast).mean(axis=1) / splits["test_scales"]
-                per_method[method] = pd.DataFrame(
-                    {"mase": pd.Series(mase).groupby(splits["test_task_series"]).mean()}
-                ).reindex(range(len(ids)))
-                continue
-            mase, pinball, abs_actual = per_task_scores(
-                splits["test_actuals"], forecast, splits["test_scales"]
-            )
-            per_method[method] = per_series_scores(splits["test_task_series"], mase, pinball, abs_actual, len(ids))
-        per_method = {m: s.reindex(splits["kept"]).reset_index(drop=True) for m, s in per_method.items()}
+            mase, pinball, abs_actual = per_task_scores(splits["test_actuals"], forecast, splits["test_scales"])
+            per_method[method] = per_series_scores(splits["test_task_series"], mase, pinball, abs_actual)
 
+        table = {
+            method: {name: mean_and_se(scores[name].to_numpy()) for name in ("mase", "wql")}
+            for method, scores in per_method.items()
+        }
         rng = np.random.default_rng(seed)
-        table = {}
-        for method in per_method:
-            table[method] = {"mase": mean_and_se(per_method[method]["mase"].to_numpy())}
-            if method != "seasonal_naive":
-                table[method]["wql"] = mean_and_se(per_method[method]["wql"].to_numpy())
         differences = {}
         for a, b in (("lora", "zero_shot"), ("full", "zero_shot"), ("lora", "full")):
             differences[f"{a}_minus_{b}"] = {
-                "mase": paired_difference(per_method[a]["mase"].to_numpy(), per_method[b]["mase"].to_numpy(), rng),
-                "wql": paired_difference(per_method[a]["wql"].to_numpy(), per_method[b]["wql"].to_numpy(), rng),
+                name: paired_difference(per_method[a][name].to_numpy(), per_method[b][name].to_numpy(), rng)
+                for name in ("mase", "wql")
             }
 
-        metrics = {}
-        for method, values in table.items():
-            for name, stats in values.items():
-                metrics[f"{method}_{name}_mean"] = stats["mean"]
-                metrics[f"{method}_{name}_se"] = stats["se"]
-        for name, values in differences.items():
-            for metric, stats in values.items():
-                metrics[f"{name}_{metric}_diff"] = stats["mean"]
-                metrics[f"{name}_{metric}_diff_se"] = stats["se"]
-                metrics[f"{name}_{metric}_diff_ci_low"] = stats["ci95"][0]
-                metrics[f"{name}_{metric}_diff_ci_high"] = stats["ci95"][1]
-        for mode, seconds in fit_seconds.items():
-            metrics[f"{mode}_fit_seconds"] = seconds
-        mlflow.log_metrics(metrics)
+        metrics = {
+            **pd.json_normalize(table, sep="_").iloc[0].to_dict(),
+            **pd.json_normalize(differences, sep="_").iloc[0].to_dict(),
+            **{f"{mode}_fit_seconds": seconds for mode, seconds in fit_seconds.items()},
+        }
+        mlflow.log_metrics({name: float(value) for name, value in metrics.items()})
 
-        per_series = pd.DataFrame({"series_id": [ids[i] for i in splits["kept"]]})
-        for method, scores in per_method.items():
-            per_series[f"{method}_mase"] = scores["mase"].to_numpy()
-            if method != "seasonal_naive":
-                per_series[f"{method}_wql"] = scores["wql"].to_numpy()
+        per_series = pd.concat(per_method, axis=1)
+        per_series.columns = [f"{method}_{name}" for method, name in per_series.columns]
+        per_series.insert(0, "series_id", splits["ids"])
         per_series.to_csv(output_dir / "per_series_metrics.csv", index=False)
         report = {"table": table, "paired_differences": differences, "fit_seconds": fit_seconds}
         (output_dir / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")

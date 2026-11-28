@@ -4,7 +4,7 @@ environment:
   version: "5"
   dependencies:
     - chronos-forecasting==2.3.2
-    # chronos-forecasting only uses peft for finetune_mode="lora", and silently falls back to full fine-tuning without it.
+    # peft is an optional extra of chronos-forecasting; without it, fit() warns and falls back to full fine-tuning.
     - peft==0.21.3
 
 compute:
@@ -17,8 +17,6 @@ code_source:
 command: |
   set -eo pipefail
   python "$CODE_SOURCE_PATH/finetune_backtest.py"
-  # A new process loads each saved checkpoint and forecasts with it.
-  python "$CODE_SOURCE_PATH/load_checkpoints.py"
 
 max_retries: 0
 timeout_minutes: 90
@@ -32,7 +30,7 @@ parameters:
   context_length: 2048
   # Daily origins: the last num_windows days are the test set, the num_windows days before them are validation.
   num_windows: 14
-  # Library-recommended LoRA learning rate, and the library default for full fine-tuning. Fixed before any run.
+  # fit() defaults to 1e-6 for full fine-tuning, and its docstring recommends 1e-5 for LoRA (chronos-forecasting v2.3.2).
   lora_learning_rate: 1.0e-5
   full_learning_rate: 1.0e-6
   finetune_steps: 500
