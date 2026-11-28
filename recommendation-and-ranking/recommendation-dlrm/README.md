@@ -37,17 +37,29 @@ The AIR MLflow run contains training log loss, throughput, validation and test m
 - `model_config.json`: table sizes, layer sizes, feature columns, and world size
 - `metrics.json`: final metrics
 
-To reload the weights, build the same sharded model that `train.py` builds, then load the checkpoint into its state dict. `load_check.py` does this in a new process under `torchrun`, with the training rank count, and then scores one validation row. The snippet runs the same calls. Here `p` is the workload's parameters as a dictionary, `device` is this rank's CUDA device, and `world` is the rank count:
+To reload the weights, run the snippet below under `torchrun` with the same number of ranks as training. It builds the same sharded model that `train.py` builds, then loads the checkpoint into its state dict. Replace `<MLFLOW_RUN_ID>` with the run's ID:
 
 ```python
+import os
 from pathlib import Path
 
+import torch
+import torch.distributed as dist
 import torch.distributed.checkpoint as dcp
 
 from train import build_model
 
+device = torch.device("cuda", int(os.environ["LOCAL_RANK"]))
+torch.cuda.set_device(device)
+dist.init_process_group(backend="nccl", device_id=device)
+world = dist.get_world_size()
+# The parameters from workload.yaml that build_model reads.
+p = {
+    "embedding_dim": 64, "hash_size": 1000000, "dense_arch_layer_sizes": [512, 256, 64],
+    "over_arch_layer_sizes": [512, 256, 1], "batch_size": 8192, "learning_rate": 0.02, "eps": 1e-8,
+}
 model = build_model(p, device, world)
 state_dict = model.state_dict()
-dcp.load(state_dict, checkpoint_id=str(Path(p["output_root"]) / "<MLFLOW_RUN_ID>" / "checkpoint"))
+dcp.load(state_dict, checkpoint_id=str(Path("/Volumes/main/default/air_examples/recommendation-dlrm") / "<MLFLOW_RUN_ID>" / "checkpoint"))
 model.load_state_dict(state_dict)
 ```

@@ -88,7 +88,7 @@ def prefixed(prefix, metrics):
 
 
 def build_model(p, device, world):
-    """The sharded DLRM that training saves. The load check calls this too, so both build the same structure."""
+    """The sharded DLRM that training saves; the README reload snippet builds the same structure."""
     tables = [EmbeddingBagConfig(name=f"t_{name}", embedding_dim=p["embedding_dim"],
                                  num_embeddings=p["hash_size"], feature_names=[name])
               for name in data.SPARSE_COLUMNS]
