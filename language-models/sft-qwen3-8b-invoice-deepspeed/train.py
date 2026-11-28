@@ -173,8 +173,9 @@ def main():
     trainer.remove_callback(MLflowCallback)
     eval_metrics = trainer.evaluate()
     trainer.log_metrics("eval", eval_metrics)
-    with mlflow.start_run(run_id=run_id):
-        mlflow.log_metrics(eval_metrics)
+    if local_rank == 0:
+        with mlflow.start_run(run_id=run_id):
+            mlflow.log_metrics(eval_metrics)
 
     if local_rank == 0:
         print("\nTraining complete!", flush=True)
