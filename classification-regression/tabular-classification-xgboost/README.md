@@ -16,7 +16,7 @@ databricks air run -f workload.yaml --watch
 
 A new model version is registered in Unity Catalog, and the run's config, boosting curves, and evaluation metrics are logged to the AIR MLflow run.
 
-The last step of the run, `load_check.py`, loads the newest registered version in a new Python process and scores one row. These calls are the same ones the snippet below uses. Replace `main.default.xgboost_covertype/<version>` with your `uc_catalog`, `uc_schema`, and `registered_model_name`, and with the version the run registered:
+To load a registered version in a new Python process, replace `main.default.xgboost_covertype/<version>` with your `uc_catalog`, `uc_schema`, and `registered_model_name`, and with the version the run registered:
 
 ```python
 import mlflow
