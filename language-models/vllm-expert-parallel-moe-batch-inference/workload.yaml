@@ -32,14 +32,15 @@ command: |
   unset HF_HUB_ENABLE_HF_TRANSFER
   # FlashInfer JIT-compiles its fp8_blockscale_gemm kernel at startup even with the Triton MoE kernel.
   # The build needs curand.h, nvrtc.h and a linkable libnvrtc.so, which the system CUDA lacks. The NVIDIA
-  # pip wheels ship all three, and the SGLang recipe does the same.
+  # pip wheels ship all three; the SGLang recipe copies curand.h the same way.
   NVIDIA_DIR="$(python "$CODE_SOURCE_PATH/batch_inference.py" nvidia-dir)"
+  NVRTC_LIB="$(find "$NVIDIA_DIR" -name 'libnvrtc.so.*' -type f -print -quit)"
   mkdir -p /tmp/cuda-extra-include /tmp/cuda-extra-lib
   find "$NVIDIA_DIR" \( -name 'curand*.h' -o -name 'nvrtc*.h' \) -exec cp {} /tmp/cuda-extra-include/ \;
-  ln -sf "$(find "$NVIDIA_DIR" -name 'libnvrtc.so.*' -type f -print -quit)" /tmp/cuda-extra-lib/libnvrtc.so
+  ln -sf "$NVRTC_LIB" /tmp/cuda-extra-lib/libnvrtc.so
   export CPATH="/tmp/cuda-extra-include:${CPATH:-}"
   export LIBRARY_PATH="/tmp/cuda-extra-lib:${LIBRARY_PATH:-}"
-  export LD_LIBRARY_PATH="$(dirname "$(find "$NVIDIA_DIR" -name 'libnvrtc.so.*' -type f -print -quit)"):${LD_LIBRARY_PATH:-}"
+  export LD_LIBRARY_PATH="$(dirname "$NVRTC_LIB"):${LD_LIBRARY_PATH:-}"
   # Stages run in order. The checkpoint is downloaded once and read by both layouts.
   python "$CODE_SOURCE_PATH/batch_inference.py" download
   python "$CODE_SOURCE_PATH/batch_inference.py" generate --layout tp8
