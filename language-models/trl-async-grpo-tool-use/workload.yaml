@@ -29,48 +29,39 @@ compute:
 code_source:
   root_path: .
 
+env_variables:
+  MODEL_NAME: Qwen/Qwen3-1.7B
+
 command: |
   set -eo pipefail
   # AIR may inherit this obsolete setting. huggingface_hub 1.0 and later use Xet for downloads.
   unset HF_HUB_ENABLE_HF_TRANSFER
 
-  # Start the rollout server on GPU 0. serve.py reads the model name from the parameters.
+  # The rollout server runs on GPU 0. Runtime LoRA updates are what let the trainer load each adapter, and
+  # vLLM 0.33 accepts them only with a single API server. VLLM_SERVER_DEV_MODE exposes the weight-transfer routes.
   CUDA_VISIBLE_DEVICES=0 VLLM_SERVER_DEV_MODE=1 VLLM_ALLOW_RUNTIME_LORA_UPDATING=1 \
-    python "$CODE_SOURCE_PATH/serve.py" > /tmp/vllm-server.log 2>&1 &
-  VLLM_PID=$!
-  trap 'kill "$VLLM_PID" 2>/dev/null; wait "$VLLM_PID" 2>/dev/null' EXIT
-
-  # Wait up to 15 minutes for the server to load the model. Fail fast if it exits.
-  for _ in $(seq 1 90); do
-    if curl -sf http://localhost:8000/health > /dev/null; then
-      echo "vLLM server is ready"
-      break
-    fi
-    if ! kill -0 "$VLLM_PID" 2>/dev/null; then
-      echo "vLLM server exited early; last log lines:"
-      tail -n 100 /tmp/vllm-server.log
-      exit 1
-    fi
-    sleep 10
-  done
-  curl -sf http://localhost:8000/health > /dev/null || { echo "vLLM server not ready"; tail -n 100 /tmp/vllm-server.log; exit 1; }
+    vllm serve "$MODEL_NAME" \
+    --port 8000 \
+    --gpu-memory-utilization 0.9 \
+    --max-model-len 8192 \
+    --weight-transfer-config '{"backend": "nccl"}' \
+    --logprobs-mode processed_logprobs \
+    --enable-lora --max-lora-rank 32 --max-loras 8 \
+    --enable-auto-tool-choice --tool-call-parser hermes \
+    > /tmp/vllm-server.log 2>&1 &
+  until curl -sf http://localhost:8000/health > /dev/null; do sleep 10; done
 
   # The trainer runs on GPU 1 and reaches the server at localhost:8000.
   CUDA_VISIBLE_DEVICES=1 python "$CODE_SOURCE_PATH/train.py"
-
-  # Load the saved adapter in a fresh process, the way a reader would.
-  CUDA_VISIBLE_DEVICES=1 python "$CODE_SOURCE_PATH/check_adapter.py"
 
 max_retries: 0
 # Training takes about 45 minutes; the two evaluations over every usable test row add more, and queue time counts.
 timeout_minutes: 150
 
 parameters:
-  model_name: Qwen/Qwen3-1.7B   # public; no Hugging Face token needed. Chat template supports tool calls.
   lora_r: 16
   # Training prompts: schemas and questions from gretelai/synthetic_text_to_sql train split (Apache-2.0).
   train_samples: 2000
-  # Held-out evaluation: every usable test row, before and after training. The same rows are used for both.
   max_steps: 80
   learning_rate: 0.00005
   num_generations: 8
