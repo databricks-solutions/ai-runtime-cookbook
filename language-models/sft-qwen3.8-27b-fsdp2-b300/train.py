@@ -261,6 +261,9 @@ def run_training_loop(model: torch.nn.Module, data, params: dict) -> None:
         )
 
     loss = None
+    # dcp.async_save runs collectives on the default group from a background thread, so the stop
+    # flag gets its own gloo group to keep the two from interleaving.
+    stop_group = dist.new_group(backend="gloo")
     loop_start = time.perf_counter()
     for step, (batch, ran_out) in enumerate(data):
         exhausted = bool(ran_out)  # this rank's own flag; its final all-masked block has a NaN loss
@@ -268,7 +271,7 @@ def run_training_loop(model: torch.nn.Module, data, params: dict) -> None:
         # stopped early would hang the others in the next collective. The flag is reduced on CPU
         # (gloo), so the check never waits on the GPU stream.
         stop = ran_out.clone()
-        dist.all_reduce(stop, op=dist.ReduceOp.MAX)
+        dist.all_reduce(stop, op=dist.ReduceOp.MAX, group=stop_group)
         done = bool(stop)
         if step < start_step:
             # Resuming: replay the deterministic stream up to where the checkpoint left off.
