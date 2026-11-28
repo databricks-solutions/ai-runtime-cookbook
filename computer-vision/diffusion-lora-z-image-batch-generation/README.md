@@ -28,36 +28,28 @@ The run writes these files to `<output_root>/<MLflow run ID>/`:
 
 The AIR MLflow run records the training loss at each step and uploads the TensorBoard logs as the `tensorboard` artifact.
 
-After generation, `load_lora.py` loads the LoRA in a new process and generates one image with it. To load the LoRA yourself, use the same code:
+To load the LoRA in a new process and generate one image with it, use this snippet. Replace `<output_root>` and `<MLFLOW_RUN_ID>` with the values from your run.
 
 ```python
-"""Load the saved LoRA in a fresh process and generate one image with it."""
-
-import os
 from pathlib import Path
 
 import torch
-import yaml
 from diffusers import ZImagePipeline
 
-with open(os.environ["HYPERPARAMETERS_PATH"]) as f:
-    P = yaml.safe_load(f)
-
-lora_path = Path(P["output_root"]) / os.environ["MLFLOW_RUN_ID"] / "pytorch_lora_weights.safetensors"
-pipe = ZImagePipeline.from_pretrained(P["model_name"], torch_dtype=torch.bfloat16).to("cuda")
+lora_path = Path("<output_root>/<MLFLOW_RUN_ID>/pytorch_lora_weights.safetensors")
+pipe = ZImagePipeline.from_pretrained("Tongyi-MAI/Z-Image", torch_dtype=torch.bfloat16).to("cuda")
 pipe.load_lora_weights(str(lora_path))
 
-prompt = P["prompts"][0].format(subject=P["subject"])
 image = pipe(
-    prompt=prompt,
-    height=P["resolution"],
-    width=P["resolution"],
-    num_inference_steps=P["num_inference_steps"],
-    guidance_scale=P["generation_guidance_scale"],
+    prompt="sks dog sitting in a red bucket",
+    height=768,
+    width=768,
+    num_inference_steps=30,
+    guidance_scale=4.0,
     generator=torch.Generator("cuda").manual_seed(0),
 ).images[0]
-image.save("/tmp/lora_check.png")
-print(f"Generated one image with the LoRA from {lora_path}: {prompt!r}")
+image.save("lora_check.png")
+print("Saved lora_check.png with the LoRA loaded from", lora_path)
 ```
 
 In a validation run on an H100, training took 4 minutes 40 seconds (1.07 steps/s). Generation took about 44 seconds per 8 images (30 steps at 768×768). With the LoRA, "sks dog" prompts show the dog from the training photos. Without it, the base model draws a generic dog.
