@@ -50,3 +50,5 @@ Disaggregated minus colocated, with the standard error of the difference:
 At this load, disaggregation lowered p99 ITL by about 2 ms and raised TTFT, by about 40 ms at p50 and about 112 ms at p99. Throughput was the same to within 0.1%. The run does not test saturation or any other split, so it does not show a throughput benefit.
 
 Check `keeps_up` in each `summary.json`. It is `true` when completed requests over the whole run are at least 95% of the offered rate.
+
+The server logs end with an `EngineDeadError` traceback when the recipe stops the servers after the measurement. It does not indicate a failed request, since both layouts completed every request with no failures.
