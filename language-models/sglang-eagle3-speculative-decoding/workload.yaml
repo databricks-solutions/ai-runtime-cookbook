@@ -29,7 +29,8 @@ command: |
   python "$CODE_SOURCE_PATH/batch_inference.py"
 
 max_retries: 0
-timeout_minutes: 60
+# The timeout counts queue time, and 1xH100 runs can wait close to an hour for capacity.
+timeout_minutes: 120
 
 parameters:
   model_name: Qwen/Qwen3-8B                    # public; no Hugging Face token needed
