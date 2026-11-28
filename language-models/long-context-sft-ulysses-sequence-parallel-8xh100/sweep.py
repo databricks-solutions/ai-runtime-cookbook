@@ -3,8 +3,8 @@
 
 Each point runs train_sp.py in its own `accelerate launch`, so an out-of-memory crash
 or a hang affects only that point. Results go to the AIR MLflow run and to a CSV and
-JSON table under output_root. The sweep exits non-zero only if an SP=8 point fails,
-because SP=1 running out of memory at the longest length is the expected baseline.
+JSON table under output_root. The sweep exits non-zero unless every point is ok or an SP=1 point
+ran out of memory, which is the expected baseline at the longest lengths.
 """
 
 import csv
@@ -115,14 +115,14 @@ def main():
     out_dir = os.path.join(p["output_root"], run_id)
     os.makedirs(out_dir, exist_ok=True)
 
-    # Download once here, so the per-point training processes read from the local cache.
-    snapshot_download(repo_id=p["model_name"])
-    data_path = hf_hub_download(repo_id=p["dataset_name"], filename="long.jsonl", repo_type="dataset")
-
     points = [(8, s) for s in parse_lens(p["sp8_seq_lens"])] + [(1, s) for s in parse_lens(p["sp1_seq_lens"])]
     for sp_size, seq_len in points:
         if sp_size > world or world % sp_size or seq_len % sp_size:
             raise ValueError(f"point sp={sp_size} seq={seq_len} does not fit {world} GPUs")
+
+    # Download once here, so the per-point training processes read from the local cache.
+    snapshot_download(repo_id=p["model_name"])
+    data_path = hf_hub_download(repo_id=p["dataset_name"], filename="long.jsonl", repo_type="dataset")
 
     records = []
     with mlflow.start_run(run_id=run_id):
@@ -162,9 +162,9 @@ def main():
             flush=True,
         )
 
-    sp8_failed = [r["tag"] for r in records if r["sp_size"] == 8 and r["status"] != "ok"]
-    if sp8_failed:
-        print(f"[sweep] SP=8 points failed: {sp8_failed}", flush=True)
+    failed = [r["tag"] for r in records if r["status"] != "ok" and not (r["sp_size"] == 1 and r["status"] == "oom")]
+    if failed:
+        print(f"[sweep] points failed: {failed}", flush=True)
         sys.exit(1)
 
 

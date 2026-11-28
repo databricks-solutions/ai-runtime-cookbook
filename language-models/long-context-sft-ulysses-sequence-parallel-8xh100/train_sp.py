@@ -125,8 +125,6 @@ def main():
         ),
     )
     world = accelerator.num_processes
-    if world % args.sp_size != 0 or args.seq_len % args.sp_size != 0:
-        raise ValueError(f"world {world} and seq_len {args.seq_len} must both be divisible by sp_size {args.sp_size}")
     dp_size = world // args.sp_size
     total_iters = args.warmup_steps + args.steps
     # The Ulysses loader shares each sample across the SP group, so every rank needs at least one
@@ -222,6 +220,7 @@ def main():
             "timed_steps": len(step_times),
             "tokens_per_iter": tokens_per_iter,
             "sec_per_iter": mean_sec,
+            "step_times_sec": step_times,
             "tokens_per_s": tokens_per_iter / mean_sec,
             "peak_allocated_gb_per_gpu": peak_alloc.item(),
             "peak_reserved_gb_per_gpu": peak_resv.item(),
