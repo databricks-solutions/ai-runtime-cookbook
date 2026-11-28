@@ -43,10 +43,8 @@ def main():
         gradient_accumulation_steps=1,
         learning_rate=LEARNING_RATE,
         beta=BETA,
-        temperature=1.0,
         max_completion_length=MAX_COMPLETION_LENGTH,
         use_vllm=True,
-        vllm_mode="colocate",
         # The teacher is loaded first and shares the GPU, so the colocated student engine gets a fixed slice.
         vllm_gpu_memory_utilization=0.3,
         vllm_max_model_length=2048,
@@ -67,14 +65,10 @@ def main():
         train_dataset=prompts,
         callbacks=[StopOnNonFiniteGradients()],
     )
-    # Control for the save path: the untrained student saved and reloaded through the same call as the trained one.
-    trainer.save_model(f"{WORK}/control-opd")
-    trainer.processing_class.save_pretrained(f"{WORK}/control-opd")
     t0 = time.time()
     result = trainer.train()
     train_seconds = time.time() - t0
     trainer.save_model(f"{WORK}/opd-student")
-    trainer.processing_class.save_pretrained(f"{WORK}/opd-student")
     stats = {
         "opd_train_steps": int(result.global_step),
         "opd_expected_steps": TRAIN_STEPS,

@@ -19,8 +19,6 @@ TRAIN_STEPS = NUM_TRAIN_PROMPTS // BATCH_SIZE
 LEARNING_RATE = float(P["learning_rate"])
 BETA = float(P["beta"])
 MAX_COMPLETION_LENGTH = int(P["max_completion_length"])
-OFFLINE_SAMPLES_PER_QUESTION = int(P["offline_samples_per_question"])
-OFFLINE_TEMPERATURE = float(P["offline_temperature"])
 NUM_EVAL_QUESTIONS = int(P["num_eval_questions"])
 WORK = "/tmp/opd"
 
@@ -53,7 +51,7 @@ def gsm8k(split):
 
 
 def train_subset():
-    """Random GSM8K train questions. The on-policy and offline arms use the same questions."""
+    """Random GSM8K train questions, fixed by seed 0."""
     return gsm8k("train").shuffle(seed=0).select(range(NUM_TRAIN_PROMPTS))
 
 

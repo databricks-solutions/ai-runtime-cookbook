@@ -37,23 +37,14 @@ command: |
   cd "$CODE_SOURCE_PATH"
 
   # Each stage is its own process, which releases GPU memory between vLLM and training.
-  echo "=== 1/8 Student baseline on GSM8K test"
+  echo "=== 1/4 Student baseline on GSM8K test"
   python evaluate.py student_before
-  echo "=== 2/8 Teacher reference on GSM8K test"
+  echo "=== 2/4 Teacher reference on GSM8K test"
   python evaluate.py teacher
-  echo "=== 3/8 On-policy distillation: the student samples, the teacher scores every token"
+  echo "=== 3/4 On-policy distillation: the student samples, the teacher scores every token"
   python train_opd.py
-  echo "=== 4/8 Offline arm: the teacher writes fixed solutions to the same questions"
-  python offline_teacher_data.py
-  echo "=== 5/8 Offline arm: SFT on those solutions for the same number of steps"
-  python train_offline.py
-  echo "=== 6/8 Evaluate both distilled students"
+  echo "=== 4/4 Evaluate the distilled student and log the summary to the AIR run"
   python evaluate.py opd
-  python evaluate.py offline
-  echo "=== 7/8 Control: the untrained student through the same save and reload path"
-  python evaluate.py control_opd
-  python evaluate.py control_offline
-  echo "=== 8/8 Summarize and log to the AIR run"
   python summarize.py
 
 max_retries: 0
@@ -64,11 +55,10 @@ parameters:
   teacher_model: Qwen/Qwen2.5-1.5B-Instruct   # Apache-2.0, ungated; must share the student's vocabulary (TRL checks it)
   num_train_prompts: 2048      # GSM8K train questions, a random subset with seed 0
   batch_size: 16               # questions per step; the student samples one completion per question
-  learning_rate: 0.00001
+  # TRL's DistillationConfig default (learning_rate=1e-6 in TRL 1.18.0).
+  learning_rate: 0.000001
   beta: 1.0                    # 1.0 = reverse KL, KL(student || teacher)
   max_completion_length: 512
-  offline_samples_per_question: 4
-  offline_temperature: 0.7
   num_eval_questions: 1319     # the full GSM8K test set
   # Requires access to this existing volume; replace it with another writable volume if needed.
   output_root: /Volumes/main/default/air_examples/trl-on-policy-distillation-qwen2.5-gsm8k
