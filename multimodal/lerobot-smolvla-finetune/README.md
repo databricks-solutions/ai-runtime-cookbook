@@ -27,7 +27,19 @@ In a validation run on an H100, training loss fell from 0.358 at step 50 to 0.08
 To load the saved policy in a new process and predict one action, use this snippet. Replace `<output_root>` and `<MLFLOW_RUN_ID>` with the values from your run.
 
 ```python
+import glob
+import shutil
+import sysconfig
 from pathlib import Path
+
+# On AI Runtime, PyAV's bundled OpenSSL aborts with "FATAL FIPS SELFTEST FAILURE" when `av` is imported.
+# Swap in the OpenSSL 1.1 libraries from the OpenCV wheel before LeRobot imports `av`.
+site = Path(sysconfig.get_paths()["purelib"])
+if (site / "av.libs").exists() and (site / "opencv_python_headless.libs").exists():
+    for lib in ["ssl", "crypto"]:
+        src = glob.glob(f"{site}/opencv_python_headless.libs/lib{lib}-*.so.1.1")[0]
+        shutil.copy(src, glob.glob(f"{site}/av.libs/lib{lib}-*.so.1.1.1k")[0])
+        shutil.copy(src, f"{site}/av.libs/")  # the replacement libssl looks up libcrypto by its own name
 
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from lerobot.policies.factory import make_pre_post_processors
