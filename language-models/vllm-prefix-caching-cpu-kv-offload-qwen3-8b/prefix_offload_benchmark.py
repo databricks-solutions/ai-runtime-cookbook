@@ -41,7 +41,6 @@ REPORTED_KEYS = [
     "duration",
     "mean_ttft_ms",
     "median_ttft_ms",
-    "median_e2el_ms",
     "gpu_prefix_hit_rate",
     "external_prefix_hit_rate",
     "gpu_kv_cache_tokens",
