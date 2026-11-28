@@ -55,21 +55,22 @@ AutoModel logs training loss, learning rate, gradient norm, and throughput every
 
 ## Using the adapter
 
-After training, the workload loads the adapter from `ADAPTER_OUTPUT_ROOT` in a separate process and runs one prediction (`load_adapter.py`). To load it yourself, use the same steps:
+The final adapter is in `final_adapter` under `ADAPTER_OUTPUT_ROOT/<MLFLOW_RUN_ID>`. Load it on the base model and run one prediction:
 
 ```python
 import torch
+from pathlib import Path
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-base_id = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
-adapter_path = "/Volumes/main/default/air_examples/lora-nemotron-3.5-lightning-30b-a3b-automodel-multi-gpu/<MLFLOW_RUN_ID>/final_adapter"
-base = AutoModelForCausalLM.from_pretrained(base_id, dtype=torch.bfloat16, device_map="auto")
-model = PeftModel.from_pretrained(base, adapter_path)
-tokenizer = AutoTokenizer.from_pretrained(base_id)
+adapter_dir = Path("/Volumes/main/default/air_examples/lora-nemotron-3.5-lightning-30b-a3b-automodel-multi-gpu/<MLFLOW_RUN_ID>/final_adapter")
+base = AutoModelForCausalLM.from_pretrained("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", dtype=torch.bfloat16, device_map="auto")
+model = PeftModel.from_pretrained(base, adapter_dir)
+tokenizer = AutoTokenizer.from_pretrained("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16")
 model.eval()
 
 inputs = tokenizer("A man is sitting on a roof. He", return_tensors="pt").to(model.device)
 with torch.no_grad():
     logits = model(**inputs).logits
+next_token = tokenizer.decode([logits[0, -1].argmax().item()])
 ```
