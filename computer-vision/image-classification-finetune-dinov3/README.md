@@ -24,24 +24,17 @@ The AIR MLflow run contains per-epoch loss/accuracy, final test metrics, and the
 
 For inference, recreate the evaluation transform with `timm.data.create_transform(**metadata["data_config"], is_training=False)` from `model_config.json`. The MLflow model accepts batches of transformed float32 images in NCHW order and returns 102 logits; use `argmax` for the class or `softmax` for probabilities. To load the state dictionary directly, create the recorded `timm` model with `pretrained=False, num_classes=102`, load it with `torch.load(..., map_location="cpu", weights_only=True)`, and call `model.eval()`.
 
-After training, `load_checkpoint.py` runs these two steps in a new process on one test image. To run them yourself, use the same code:
+To run these steps in a new process on one test image, use this snippet. Replace `<output_root>` and `<MLFLOW_RUN_ID>` with the values from your run.
 
 ```python
-"""Load the saved DINOv3 state dictionary in a fresh process and classify one test image."""
-
 import json
-import os
 from pathlib import Path
 
 import timm
 import torch
-import yaml
 from torchvision.datasets import Flowers102
 
-with open(os.environ["HYPERPARAMETERS_PATH"]) as handle:
-    p = yaml.safe_load(handle)
-
-output_dir = Path(p["output_root"]) / os.environ["MLFLOW_RUN_ID"]
+output_dir = Path("<output_root>/<MLFLOW_RUN_ID>")
 metadata = json.loads((output_dir / "model_config.json").read_text())
 transform = timm.data.create_transform(**metadata["data_config"], is_training=False)
 
@@ -50,9 +43,8 @@ model.load_state_dict(torch.load(output_dir / "best_model.pt", map_location="cpu
 model.eval()
 
 # Test image 0 with the evaluation transform. Dataset labels are 0-based, so index i is label i + 1.
-image, label = Flowers102(p["data_root"], split="test", download=False, transform=transform)[0]
+image, label = Flowers102("/tmp/flowers102", split="test", download=True, transform=transform)[0]
 with torch.inference_mode():
     logits = model(image.unsqueeze(0))
-assert torch.isfinite(logits).all(), "The loaded model returned non-finite logits"
 print(f"Predicted index {int(logits.argmax(dim=1))}, true index {label}")
 ```
