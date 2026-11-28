@@ -14,8 +14,9 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 with open(os.environ["HYPERPARAMETERS_PATH"]) as f:
     P = yaml.safe_load(f)
 
-# train.py passes output_dir/logs to diffusers, which writes TensorBoard scalars there.
-TRAINING_LOGS = "/tmp/z-image-lora/logs"
+# accelerate writes TensorBoard scalars to <logging_dir>/<tracker run name>, and TensorBoard only
+# reads the directory it is given, so point at the run subdirectory.
+TRAINING_LOGS = "/tmp/z-image-lora/logs/dreambooth-z-image-lora"
 
 
 def training_loss():
