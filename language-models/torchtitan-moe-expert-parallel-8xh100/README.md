@@ -28,6 +28,6 @@ A validation run on 8xH100 produced these results:
 
 | Metric | Value |
 |---|---|
-| Loss, step 1 → step 100 | 12.38 → 6.74 |
-| Throughput (step 100) | 16,953 tokens/s per GPU, 142 TFLOP/s per GPU |
-| GPU memory | 21.2 GiB per GPU |
+| Loss, step 1 → step 100 | 12.34 → 6.70 |
+| Throughput (step 100) | 17,722 tokens/s per GPU, 148 TFLOP/s per GPU |
+| GPU memory | 21.5 GiB per GPU |
