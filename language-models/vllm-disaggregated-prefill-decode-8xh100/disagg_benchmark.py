@@ -1,11 +1,9 @@
 """Compare colocated and disaggregated vLLM serving on one 8x H100 node.
 
-Both layouts use the same 8 GPUs and the same open-loop request stream: Poisson
-arrivals, a fixed share of long prompts, and fixed-length greedy outputs. For
-each layout this script starts the vLLM instances, puts disagg_router.py in
-front of them, and records per-request TTFT and inter-token latency (ITL). Raw
-per-request results go to the output volume, and the summaries go to the AI
-Runtime MLflow run.
+Both layouts use the same 8 GPUs and the same open-loop request stream. Each
+layout starts its vLLM instances and disagg_router.py, then vllm bench serve
+sends the stream through the router. This script reads the per-request results
+that bench serve saves and compares the layouts.
 """
 
 import asyncio
@@ -15,72 +13,38 @@ import signal
 import subprocess
 import sys
 import time
-from collections import Counter
 from pathlib import Path
 
 import aiohttp
 import mlflow
 import numpy as np
 import yaml
+from transformers import AutoTokenizer
 
 NUM_GPUS = 8
 ROUTER_PORT = 8000
-COMPLETIONS_PATH = "/v1/completions"
-LAYOUTS = ("colocated", "disagg")
 BOOTSTRAP_REPS = 200
+# Measured prompts longer than this count as long in the per-class latency stats.
+LONG_PROMPT_TOKENS = 1024
+PROMPTS_PATH = Path("/tmp/disagg_prompts.jsonl")
 HERE = Path(__file__).resolve().parent
 ROUTER_SCRIPT = HERE / "disagg_router.py"
 VLLM_BIN = os.path.join(os.path.dirname(sys.executable), "vllm")
 
 with open(os.environ["HYPERPARAMETERS_PATH"]) as f:
-    RAW = yaml.safe_load(f)
+    P = yaml.safe_load(f)
 
 
-def load_config():
-    c = {
-        "model": str(RAW["model_name"]),
-        "colocated_instances": int(RAW["colocated_instances"]),
-        "prefill_instances": int(RAW["prefill_instances"]),
-        "decode_instances": int(RAW["decode_instances"]),
-        "arrival_rate": float(RAW["arrival_rate"]),
-        "duration_s": float(RAW["duration_s"]),
-        "warmup_s": float(RAW["warmup_s"]),
-        "drain_timeout_s": float(RAW["drain_timeout_s"]),
-        "long_fraction": float(RAW["long_fraction"]),
-        "short_prompt_tokens": int(RAW["short_prompt_tokens"]),
-        "long_prompt_tokens": int(RAW["long_prompt_tokens"]),
-        "max_output_tokens": int(RAW["max_output_tokens"]),
-        "max_model_len": int(RAW["max_model_len"]),
-        "gpu_memory_utilization": float(RAW["gpu_memory_utilization"]),
-        "max_num_batched_tokens": int(RAW["max_num_batched_tokens"]),
-        "max_num_seqs": int(RAW["max_num_seqs"]),
-        "startup_timeout_s": float(RAW["startup_timeout_s"]),
-        "seed": int(RAW["seed"]),
-        "output_root": str(RAW["output_root"]),
-    }
-    if c["colocated_instances"] != NUM_GPUS:
-        raise ValueError("colocated_instances must equal the 8 GPUs on the node (one TP=1 instance per GPU)")
-    if c["prefill_instances"] < 1 or c["decode_instances"] < 1:
-        raise ValueError("disagg needs at least one prefill and one decode instance")
-    if c["prefill_instances"] + c["decode_instances"] != NUM_GPUS:
-        raise ValueError("prefill_instances + decode_instances must equal 8")
-    if not 0.0 <= c["long_fraction"] <= 1.0:
-        raise ValueError("long_fraction must be in [0, 1]")
-    if c["long_prompt_tokens"] + c["max_output_tokens"] > c["max_model_len"]:
-        raise ValueError("long prompt plus output must fit in max_model_len")
-    if not 0.0 <= c["warmup_s"] < c["duration_s"]:
-        raise ValueError("warmup_s must be in [0, duration_s)")
-    return c
-
-
-def instance_specs(layout, c):
+def instance_specs(layout):
+    """One TP=1 instance per GPU. Colocated instances serve every request; disagg instances split by role."""
     if layout == "colocated":
         return [
             {"name": f"colocated-{i}", "role": "colocated", "gpu": i, "port": 8100 + i, "side_channel": None, "kv": None}
-            for i in range(c["colocated_instances"])
+            for i in range(NUM_GPUS)
         ]
+    prefill = int(P["prefill_instances"])
     specs = []
-    for j in range(c["prefill_instances"]):
+    for j in range(prefill):
         specs.append(
             {
                 "name": f"prefill-{j}",
@@ -91,12 +55,12 @@ def instance_specs(layout, c):
                 "kv": {"kv_connector": "NixlConnector", "kv_role": "kv_producer", "kv_load_failure_policy": "fail"},
             }
         )
-    for k in range(c["decode_instances"]):
+    for k in range(NUM_GPUS - prefill):
         specs.append(
             {
                 "name": f"decode-{k}",
                 "role": "decode",
-                "gpu": c["prefill_instances"] + k,
+                "gpu": prefill + k,
                 "port": 8200 + k,
                 "side_channel": 5610 + k,
                 "kv": {"kv_connector": "NixlConnector", "kv_role": "kv_consumer", "kv_load_failure_policy": "fail"},
@@ -105,13 +69,13 @@ def instance_specs(layout, c):
     return specs
 
 
-def vllm_cmd(spec, c):
+def vllm_cmd(spec):
     cmd = [
         VLLM_BIN if os.path.exists(VLLM_BIN) else "vllm",
         "serve",
-        c["model"],
+        P["model_name"],
         "--served-model-name",
-        c["model"],
+        P["model_name"],
         "--host",
         "127.0.0.1",
         "--port",
@@ -119,13 +83,13 @@ def vllm_cmd(spec, c):
         "--tensor-parallel-size",
         "1",
         "--max-model-len",
-        str(c["max_model_len"]),
+        str(int(P["max_model_len"])),
         "--gpu-memory-utilization",
-        str(c["gpu_memory_utilization"]),
+        str(float(P["gpu_memory_utilization"])),
         "--max-num-batched-tokens",
-        str(c["max_num_batched_tokens"]),
+        str(int(P["max_num_batched_tokens"])),
         "--max-num-seqs",
-        str(c["max_num_seqs"]),
+        str(int(P["max_num_seqs"])),
     ]
     if spec["kv"] is not None:
         cmd += ["--kv-transfer-config", json.dumps(spec["kv"])]
@@ -139,8 +103,7 @@ def spawn(cmd, log_path, env):
 
 
 def _signal_group(proc, sig):
-    # Signal the whole group even when the parent has exited, because vLLM's engine-core children can outlive it
-    # and keep GPU memory. The group may already be gone, which is fine.
+    # Engine-core children can outlive the parent and keep GPU memory, so the backstop signals the whole group.
     try:
         os.killpg(proc.pid, sig)
     except ProcessLookupError:
@@ -149,7 +112,7 @@ def _signal_group(proc, sig):
 
 def stop(procs):
     for proc, _ in procs:
-        _signal_group(proc, signal.SIGTERM)
+        proc.terminate()
     deadline = time.monotonic() + 60
     for proc, _ in procs:
         while proc.poll() is None and time.monotonic() < deadline:
@@ -180,216 +143,162 @@ def wait_gpus_free(timeout_s=180):
         time.sleep(5)
 
 
-async def wait_ready(targets, timeout_s, label):
-    """targets maps a health URL to (name, process). Fails fast if a process exits."""
+async def wait_one(session, url, name, proc, timeout_s, label):
     deadline = time.monotonic() + timeout_s
-    pending = dict(targets)
-    async with aiohttp.ClientSession() as session:
-        while pending:
-            for url, (name, proc) in list(pending.items()):
-                if proc.poll() is not None:
-                    raise RuntimeError(f"{label}: {name} exited with code {proc.returncode}; see its log in the run directory")
-                try:
-                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                        if resp.status == 200:
-                            del pending[url]
-                            print(f"{label}: {name} ready", flush=True)
-                except (aiohttp.ClientError, asyncio.TimeoutError):
-                    pass
-            if pending and time.monotonic() > deadline:
-                names = sorted(name for name, _ in pending.values())
-                raise TimeoutError(f"{label}: not ready after {timeout_s} s: {names}")
-            if pending:
-                await asyncio.sleep(5)
-
-
-def make_schedule(c):
-    """Poisson arrivals with a seeded prompt-length mix. Both layouts get the same list."""
-    rng = np.random.default_rng(c["seed"])
-    items, t = [], 0.0
     while True:
-        t += rng.exponential(1.0 / c["arrival_rate"])
-        if t >= c["duration_s"]:
-            break
-        is_long = bool(rng.random() < c["long_fraction"])
-        items.append(
-            {
-                "index": len(items),
-                "arrival_s": float(t),
-                "class": "long" if is_long else "short",
-                "prompt_tokens": c["long_prompt_tokens"] if is_long else c["short_prompt_tokens"],
-            }
+        if proc.poll() is not None:
+            raise RuntimeError(f"{label}: {name} exited with code {proc.returncode}; see its log in the run directory")
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                if resp.status == 200:
+                    print(f"{label}: {name} ready", flush=True)
+                    return
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            pass
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"{label}: {name} not ready after {timeout_s} s")
+        await asyncio.sleep(5)
+
+
+async def wait_ready(targets, timeout_s, label):
+    """targets maps a health URL to (name, process)."""
+    async with aiohttp.ClientSession() as session:
+        await asyncio.gather(
+            *[wait_one(session, url, name, proc, timeout_s, label) for url, (name, proc) in targets.items()]
         )
-    return items
 
 
-def warmup_items(c):
-    # Not measured. The first request through the NIXL path also sets up the UCX connections.
-    return [
-        {
-            "index": 10**6 + k,
-            "arrival_s": None,
-            "class": cls,
-            "prompt_tokens": c["long_prompt_tokens"] if cls == "long" else c["short_prompt_tokens"],
-        }
-        for k, cls in enumerate(["short", "long"] * 4)
+def write_prompts(tokenizer):
+    """Random token ids decoded to text, one prompt per line, with a seeded long and short mix.
+
+    vllm bench serve reads the text and tokenizes it again, so prompt lengths are approximate.
+    The summary reports the lengths bench serve measured.
+    """
+    rng = np.random.default_rng(int(P["seed"]))
+    num_prompts = int(P["arrival_rate"] * P["duration_s"])
+    with open(PROMPTS_PATH, "w") as f:
+        for _ in range(num_prompts):
+            long = rng.random() < float(P["long_fraction"])
+            length = int(P["long_prompt_tokens"]) if long else int(P["short_prompt_tokens"])
+            ids = rng.integers(1000, 150000, size=length).tolist()
+            f.write(json.dumps({"prompt": tokenizer.decode(ids)}) + "\n")
+    return num_prompts
+
+
+def run_bench(layout_dir, num_prompts):
+    """Open-loop Poisson arrivals at arrival_rate, greedy output of a fixed length, ignoring EOS."""
+    cmd = [
+        VLLM_BIN if os.path.exists(VLLM_BIN) else "vllm",
+        "bench",
+        "serve",
+        "--backend",
+        "openai",
+        "--base-url",
+        f"http://127.0.0.1:{ROUTER_PORT}",
+        "--endpoint",
+        "/v1/completions",
+        "--model",
+        P["model_name"],
+        "--tokenizer",
+        P["model_name"],
+        "--dataset-name",
+        "custom",
+        "--dataset-path",
+        str(PROMPTS_PATH),
+        "--skip-chat-template",
+        "--num-prompts",
+        str(num_prompts),
+        "--custom-output-len",
+        str(int(P["max_output_tokens"])),
+        "--ignore-eos",
+        "--temperature",
+        "0",
+        "--request-rate",
+        str(float(P["arrival_rate"])),
+        "--num-warmups",
+        "8",
+        "--seed",
+        str(int(P["seed"])),
+        "--percentile-metrics",
+        "ttft,itl",
+        "--metric-percentiles",
+        "50,99",
+        "--disable-tqdm",
+        "--save-result",
+        "--save-detailed",
+        "--result-dir",
+        str(layout_dir),
+        "--result-filename",
+        "bench.json",
     ]
+    subprocess.run(cmd, check=True)
+    return json.loads((layout_dir / "bench.json").read_text())
 
 
-def prompt_token_ids(item, c):
-    # Seeded per request, so both layouts see identical prompts. Random ids avoid prefix-cache hits.
-    rng = np.random.default_rng([c["seed"], item["index"]])
-    return rng.integers(1000, 150000, size=item["prompt_tokens"]).tolist()
-
-
-async def send_one(session, item, c, t0):
-    body = {
-        "model": c["model"],
-        "prompt": prompt_token_ids(item, c),
-        "max_tokens": c["max_output_tokens"],
-        "temperature": 0.0,
-        "ignore_eos": True,
-        "stream": True,
-        "stream_options": {"include_usage": True},
-    }
-    base = {"index": item["index"], "class": item["class"], "arrival_s": item["arrival_s"]}
-    t_send = time.perf_counter()
-    token_times, usage_tokens = [], None
-    try:
-        async with session.post(f"http://127.0.0.1:{ROUTER_PORT}{COMPLETIONS_PATH}", json=body) as resp:
-            if resp.status != 200:
-                text = (await resp.text())[:300]
-                return {**base, "error": f"HTTP {resp.status}: {text}"}
-            async for line in resp.content:
-                line = line.strip()
-                if not line.startswith(b"data:"):
-                    continue
-                payload = line[5:].strip()
-                if payload == b"[DONE]":
-                    break
-                event = json.loads(payload)
-                if event.get("usage"):
-                    usage_tokens = event["usage"]["completion_tokens"]
-                if event.get("choices"):
-                    token_times.append(time.perf_counter())
-    except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as exc:
-        return {**base, "error": f"{type(exc).__name__}: {exc}"}
-
-    n_tokens = usage_tokens if usage_tokens is not None else len(token_times)
-    if not token_times:
-        return {**base, "error": "stream had no tokens"}
-    if n_tokens != c["max_output_tokens"]:
-        return {**base, "error": f"expected {c['max_output_tokens']} output tokens, got {n_tokens}"}
-    itl_ms = np.diff(np.asarray(token_times)) * 1e3
-    return {
-        **base,
-        "start_s": t_send - t0,
-        "end_s": token_times[-1] - t0,
-        "ttft_ms": (token_times[0] - t_send) * 1e3,
-        "n_tokens": n_tokens,
-        "itl_ms": itl_ms.tolist(),
-        "error": None,
-    }
-
-
-async def drive(schedule, warm, c):
-    connector = aiohttp.TCPConnector(limit=0)
-    timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=600)
-    async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
-        warm_results = await asyncio.gather(*[send_one(session, w, c, time.perf_counter()) for w in warm])
-        failed = [r["error"] for r in warm_results if r["error"]]
-        if failed:
-            raise RuntimeError(f"warm-up requests failed: {failed[:3]}")
-
-        t0 = time.perf_counter()
-        tasks = []
-        for item in schedule:
-            wait = t0 + item["arrival_s"] - time.perf_counter()
-            if wait > 0:
-                await asyncio.sleep(wait)
-            tasks.append(asyncio.create_task(send_one(session, item, c, t0)))
-
-        _, pending = await asyncio.wait(tasks, timeout=c["drain_timeout_s"])
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-
-    results = []
-    for item, task in zip(schedule, tasks):
-        if task.done() and not task.cancelled() and task.exception() is None:
-            results.append(task.result())
-            continue
-        if task.done() and not task.cancelled():
-            error = repr(task.exception())
-        else:
-            error = "not finished within drain_timeout_s"
-        results.append({"index": item["index"], "class": item["class"], "arrival_s": item["arrival_s"], "error": error})
-    return results
-
-
-def _stats(ttft_ms, itl_arrays):
-    ttft = np.asarray(ttft_ms, dtype=float)
-    itl = np.concatenate(itl_arrays)
-    return {
-        "ttft_ms_p50": float(np.percentile(ttft, 50)),
-        "ttft_ms_p99": float(np.percentile(ttft, 99)),
-        "itl_ms_p50": float(np.percentile(itl, 50)),
-        "itl_ms_p99": float(np.percentile(itl, 99)),
-    }
-
-
-def bootstrap_se(ttft_ms, itl_arrays, seed):
+def bootstrap_se(ttft_ms, itl_ms, seed):
     """Standard error of each statistic, resampling requests (the unit of independence)."""
     rng = np.random.default_rng(seed)
     n = len(ttft_ms)
-    draws = []
+    draws = {"ttft_ms_p50": [], "ttft_ms_p99": [], "itl_ms_p50": [], "itl_ms_p99": []}
     for _ in range(BOOTSTRAP_REPS):
         idx = rng.integers(0, n, n)
-        draws.append(_stats([ttft_ms[i] for i in idx], [itl_arrays[i] for i in idx]))
-    return {f"{k}_se": float(np.std([d[k] for d in draws], ddof=1)) for k in draws[0]}
+        ttft = ttft_ms[idx]
+        itl = np.concatenate([itl_ms[i] for i in idx])
+        draws["ttft_ms_p50"].append(np.percentile(ttft, 50))
+        draws["ttft_ms_p99"].append(np.percentile(ttft, 99))
+        draws["itl_ms_p50"].append(np.percentile(itl, 50))
+        draws["itl_ms_p99"].append(np.percentile(itl, 99))
+    return {f"{k}_se": float(np.std(v, ddof=1)) for k, v in draws.items()}
 
 
-def summarize(records, c, router_stats):
-    measured = [r for r in records if r["arrival_s"] >= c["warmup_s"]]
-    ok = [r for r in measured if r["error"] is None]
-    if not ok:
-        raise RuntimeError("no measured request succeeded")
-    # Output throughput runs from the end of warm-up to the last completion. The request rate uses the arrival
-    # window, so a slow tail does not make a layout look overloaded.
-    window_s = max(r["end_s"] for r in ok) - c["warmup_s"]
-    arrival_window_s = c["duration_s"] - c["warmup_s"]
-    ttft = [r["ttft_ms"] for r in ok]
-    itl = [np.asarray(r["itl_ms"], dtype=float) for r in ok]
-    achieved_rate = len(ok) / arrival_window_s
+def summarize(layout, bench):
+    """Latency and throughput over the requests that start after the warm-up window."""
+    if bench["failed"]:
+        first = next(e for e in bench["errors"] if e)
+        raise RuntimeError(f"{layout}: {bench['failed']} requests failed; first error: {first}")
+    warmup_s = float(P["warmup_s"])
+    start = np.asarray(bench["start_times"], dtype=float)
+    t0 = start.min()
+    keep = np.flatnonzero(start - t0 >= warmup_s)
+    ttft_ms = np.asarray([bench["ttfts"][i] for i in keep]) * 1e3
+    itl_ms = [np.asarray(bench["itls"][i]) * 1e3 for i in keep]
+    end = np.asarray([start[i] + bench["latencies"][i] for i in keep])
+    out_tokens = np.asarray(bench["output_lens"])[keep]
+    prompt_lens = np.asarray(bench["input_lens"])[keep]
+    window_s = end.max() - (t0 + warmup_s)
+    completed_rate = bench["completed"] / bench["duration"]
     summary = {
-        "requests_measured": len(measured),
-        "requests_ok": len(ok),
-        "offered_rate_rps": c["arrival_rate"],
-        "achieved_rate_rps": achieved_rate,
-        "measured_window_s": window_s,
-        "output_tokens_per_s": sum(r["n_tokens"] for r in ok) / window_s,
-        "router_missing_kv_params": router_stats["missing_kv_params"],
+        "requests_measured": int(len(keep)),
+        "completed": int(bench["completed"]),
+        "failed": int(bench["failed"]),
+        "offered_rate_rps": float(P["arrival_rate"]),
+        "completed_rate_rps": float(completed_rate),
+        "keeps_up": bool(completed_rate >= 0.95 * float(P["arrival_rate"])),
+        "measured_window_s": float(window_s),
+        "output_tokens_per_s": float(out_tokens.sum() / window_s),
+        "measured_input_tokens_mean": float(prompt_lens.mean()),
+        "long_fraction_measured": float((prompt_lens > LONG_PROMPT_TOKENS).mean()),
+        "ttft_ms_p50": float(np.percentile(ttft_ms, 50)),
+        "ttft_ms_p99": float(np.percentile(ttft_ms, 99)),
+        "itl_ms_p50": float(np.percentile(np.concatenate(itl_ms), 50)),
+        "itl_ms_p99": float(np.percentile(np.concatenate(itl_ms), 99)),
     }
-    summary["keeps_up"] = bool(achieved_rate >= 0.95 * c["arrival_rate"])
-    summary.update(_stats(ttft, itl))
-    summary.update(bootstrap_se(ttft, itl, c["seed"]))
-
-    for cls in ("short", "long"):
-        idx = [i for i, r in enumerate(ok) if r["class"] == cls]
-        if idx:
-            summary[f"{cls}_ttft_ms_p99"] = float(np.percentile([ttft[i] for i in idx], 99))
-    long_idx = [i for i, r in enumerate(ok) if r["class"] == "long"]
-    if long_idx:
-        summary["long_itl_ms_p99"] = float(np.percentile(np.concatenate([itl[i] for i in long_idx]), 99))
+    summary.update(bootstrap_se(ttft_ms, itl_ms, int(P["seed"])))
+    for name, mask in (
+        ("short", prompt_lens <= LONG_PROMPT_TOKENS),
+        ("long", prompt_lens > LONG_PROMPT_TOKENS),
+    ):
+        if mask.any():
+            summary[f"{name}_ttft_ms_p99"] = float(np.percentile(ttft_ms[mask], 99))
+            summary[f"{name}_itl_ms_p99"] = float(np.percentile(np.concatenate([itl_ms[i] for i in np.flatnonzero(mask)]), 99))
     return summary
 
 
-async def run_layout(layout, c, run_dir, schedule, warm):
+async def run_layout(layout, run_dir, num_prompts):
     layout_dir = run_dir / layout
     logs_dir = layout_dir / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
-    specs = instance_specs(layout, c)
-    mode = "colocated" if layout == "colocated" else "disagg"
+    specs = instance_specs(layout)
     procs = []
     try:
         targets = {}
@@ -397,73 +306,52 @@ async def run_layout(layout, c, run_dir, schedule, warm):
             env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(spec["gpu"]))
             if spec["side_channel"] is not None:
                 env["VLLM_NIXL_SIDE_CHANNEL_PORT"] = str(spec["side_channel"])
-            proc, log = spawn(vllm_cmd(spec, c), logs_dir / f"{spec['name']}.log", env)
+            proc, log = spawn(vllm_cmd(spec), logs_dir / f"{spec['name']}.log", env)
             procs.append((proc, log))
             targets[f"http://127.0.0.1:{spec['port']}/health"] = (spec["name"], proc)
-        await wait_ready(targets, c["startup_timeout_s"], layout)
+        await wait_ready(targets, int(P["startup_timeout_s"]), layout)
 
-        if mode == "colocated":
-            router_args = ["--instances"] + [f"127.0.0.1:{s['port']}" for s in specs]
+        if layout == "colocated":
+            router_args = ["--mode", "colocated", "--instances", *[f"127.0.0.1:{s['port']}" for s in specs]]
         else:
-            router_args = ["--prefill"] + [f"127.0.0.1:{s['port']}" for s in specs if s["role"] == "prefill"]
-            router_args += ["--decode"] + [f"127.0.0.1:{s['port']}" for s in specs if s["role"] == "decode"]
-        router_cmd = [sys.executable, str(ROUTER_SCRIPT), "--mode", mode, "--port", str(ROUTER_PORT), *router_args]
+            prefill = [f"127.0.0.1:{s['port']}" for s in specs if s["role"] == "prefill"]
+            decode = [f"127.0.0.1:{s['port']}" for s in specs if s["role"] == "decode"]
+            router_args = ["--mode", "disagg", "--prefill", *prefill, "--decode", *decode]
+        router_cmd = [sys.executable, str(ROUTER_SCRIPT), "--port", str(ROUTER_PORT), *router_args]
         router_proc, router_log = spawn(router_cmd, logs_dir / "router.log", dict(os.environ))
         procs.append((router_proc, router_log))
         await wait_ready({f"http://127.0.0.1:{ROUTER_PORT}/healthz": ("router", router_proc)}, 120, layout)
-
-        records = await drive(schedule, warm, c)
-        async with aiohttp.ClientSession() as session:
-            async with session.get(f"http://127.0.0.1:{ROUTER_PORT}/healthz") as resp:
-                router_stats = await resp.json()
+        bench = run_bench(layout_dir, num_prompts)
     finally:
         stop(procs)
-
-    # Failures in the warm-up window are excluded from the metrics, but they still mean the layout is broken.
-    all_errors = [r["error"] for r in records if r["error"] is not None]
-    if all_errors:
-        raise RuntimeError(f"{layout}: {len(all_errors)} requests failed; first: {all_errors[0]}")
-    summary = summarize(records, c, router_stats)
-    with open(layout_dir / "requests.jsonl", "w") as f:
-        for r in records:
-            f.write(json.dumps(r) + "\n")
-    with open(layout_dir / "summary.json", "w") as f:
-        json.dump(summary, f, indent=2)
-    print(f"{layout}: " + json.dumps({k: v for k, v in summary.items() if not k.endswith("_se")}, indent=2), flush=True)
-    return summary
+    return summarize(layout, bench)
 
 
 def build_comparison(summaries):
     a, b = summaries["colocated"], summaries["disagg"]
     out = {}
-    for key in ("ttft_ms_p99", "itl_ms_p99", "ttft_ms_p50", "itl_ms_p50", "output_tokens_per_s"):
+    for key in ("ttft_ms_p50", "ttft_ms_p99", "itl_ms_p50", "itl_ms_p99", "output_tokens_per_s"):
         out[f"disagg_minus_colocated/{key}"] = b[key] - a[key]
         if f"{key}_se" in a:
             out[f"disagg_minus_colocated/{key}_se"] = float(np.hypot(a[f"{key}_se"], b[f"{key}_se"]))
     return out
 
 
-def log_to_mlflow(run_id, c, summaries, comparison):
+def log_to_mlflow(run_id, summaries, comparison):
     params = {
-        "model": c["model"],
-        "colocated_instances": c["colocated_instances"],
-        "prefill_instances": c["prefill_instances"],
-        "decode_instances": c["decode_instances"],
-        "arrival_rate_rps": c["arrival_rate"],
-        "duration_s": c["duration_s"],
-        "warmup_s": c["warmup_s"],
-        "long_fraction": c["long_fraction"],
-        "short_prompt_tokens": c["short_prompt_tokens"],
-        "long_prompt_tokens": c["long_prompt_tokens"],
-        "max_output_tokens": c["max_output_tokens"],
-        "seed": c["seed"],
+        "model": P["model_name"],
+        "prefill_instances": int(P["prefill_instances"]),
+        "arrival_rate_rps": float(P["arrival_rate"]),
+        "duration_s": float(P["duration_s"]),
+        "warmup_s": float(P["warmup_s"]),
+        "long_fraction": float(P["long_fraction"]),
+        "seed": int(P["seed"]),
     }
     metrics = {}
     for layout, summary in summaries.items():
         for key, value in summary.items():
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                continue
-            metrics[f"{layout}/{key}"] = float(value)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                metrics[f"{layout}/{key}"] = float(value)
     metrics.update({k: float(v) for k, v in comparison.items()})
     with mlflow.start_run(run_id=run_id):
         mlflow.log_params(params)
@@ -471,32 +359,25 @@ def log_to_mlflow(run_id, c, summaries, comparison):
 
 
 async def main():
-    c = load_config()
     run_id = os.environ["MLFLOW_RUN_ID"]
-    run_dir = Path(c["output_root"]) / run_id
+    run_dir = Path(P["output_root"]) / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    schedule = make_schedule(c)
-    mix = Counter(item["class"] for item in schedule)
-    print(
-        f"Schedule: {len(schedule)} requests over {c['duration_s']} s at {c['arrival_rate']} req/s; "
-        f"classes: {dict(mix)}; prompt tokens short={c['short_prompt_tokens']} long={c['long_prompt_tokens']}; "
-        f"output tokens={c['max_output_tokens']}",
-        flush=True,
-    )
+    tokenizer = AutoTokenizer.from_pretrained(P["model_name"])
+    num_prompts = write_prompts(tokenizer)
     with open(run_dir / "config.json", "w") as f:
-        json.dump({**c, "schedule_class_counts": dict(mix)}, f, indent=2)
+        json.dump({**P, "num_prompts": num_prompts}, f, indent=2, default=str)
 
-    warm = warmup_items(c)
     summaries = {}
-    for layout in LAYOUTS:
+    for layout in ("colocated", "disagg"):
         print(f"=== layout: {layout}", flush=True)
-        summaries[layout] = await run_layout(layout, c, run_dir, schedule, warm)
+        summaries[layout] = await run_layout(layout, run_dir, num_prompts)
+        (run_dir / layout / "summary.json").write_text(json.dumps(summaries[layout], indent=2))
+        print(f"{layout}: " + json.dumps(summaries[layout], indent=2), flush=True)
 
     comparison = build_comparison(summaries)
-    with open(run_dir / "comparison.json", "w") as f:
-        json.dump(comparison, f, indent=2)
-    log_to_mlflow(run_id, c, summaries, comparison)
+    (run_dir / "comparison.json").write_text(json.dumps(comparison, indent=2))
+    log_to_mlflow(run_id, summaries, comparison)
     print("Logged to MLflow run", run_id, "; results in", run_dir, flush=True)
 
 

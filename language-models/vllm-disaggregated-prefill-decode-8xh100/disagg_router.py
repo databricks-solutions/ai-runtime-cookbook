@@ -6,6 +6,9 @@ kv_transfer_params.do_remote_decode set. The response's kv_transfer_params are
 then attached to the request sent to the next decode instance, which streams
 the answer back. This is the protocol of vLLM's
 tests/v1/kv_connector/nixl_integration/toy_proxy_server.py at v0.34.0.
+
+A prefill response without kv_transfer_params returns 502, so the request fails
+instead of the decode instance recomputing the prompt.
 """
 
 import argparse
@@ -33,8 +36,6 @@ class Router:
         self.colocated = itertools.cycle(args.instances)
         self.prefill = itertools.cycle(args.prefill)
         self.decode = itertools.cycle(args.decode)
-        self.requests = 0
-        self.missing_kv_params = 0
 
     async def on_startup(self, app):
         # No client-side connection limit: a queue here would add latency the benchmark is meant to measure.
@@ -47,13 +48,10 @@ class Router:
         await app["session"].close()
 
     async def health(self, request):
-        return web.json_response(
-            {"mode": self.mode, "requests": self.requests, "missing_kv_params": self.missing_kv_params}
-        )
+        return web.Response(text="ok")
 
     async def completions(self, request):
         body = await request.json()
-        self.requests += 1
         if self.mode == "colocated":
             return await self.relay(request, f"http://{next(self.colocated)}{COMPLETIONS_PATH}", body)
 
@@ -82,8 +80,6 @@ class Router:
 
         kv_transfer_params = prefill_out.get("kv_transfer_params")
         if not kv_transfer_params:
-            # Without these the decode instance would recompute the prompt, which would hide the KV transfer.
-            self.missing_kv_params += 1
             return web.Response(status=502, text="prefill response had no kv_transfer_params")
 
         decode_body = dict(body)
@@ -108,11 +104,6 @@ class Router:
 
 def main():
     args = parse_args()
-    if args.mode == "colocated" and not args.instances:
-        raise ValueError("colocated mode needs --instances")
-    if args.mode == "disagg" and not (args.prefill and args.decode):
-        raise ValueError("disagg mode needs --prefill and --decode")
-
     router = Router(args)
     app = web.Application()
     app.on_startup.append(router.on_startup)

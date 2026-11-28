@@ -35,27 +35,20 @@ command: |
   python "$CODE_SOURCE_PATH/disagg_benchmark.py"
 
 max_retries: 0
-# Each layout starts 8 instances, runs 150 seconds of load, and tears down. The timeout includes queue time.
+# Each layout starts 8 instances, runs the request stream, and tears down.
 timeout_minutes: 90
 
 parameters:
   # Public and ungated (Apache-2.0). Each instance is one H100 with TP=1.
   model_name: Qwen/Qwen3-8B
-  # Colocated: one full instance per GPU, behind a round-robin router.
-  colocated_instances: 8
-  # Disaggregated: prefill instances on GPUs 0..P-1, decode instances on the rest. P + D must equal 8.
-  # Prefill is roughly one third of GPU time for this mix (an estimate), so 3 + 5 is the split used. Only this
-  # split has been run.
+  # Prefill instances on GPUs 0..P-1. The other 8 - P GPUs run decode instances.
   prefill_instances: 3
-  decode_instances: 5
   # Open-loop Poisson arrivals, requests per second, for all instances combined.
   arrival_rate: 24.0
-  # Length of the arrival stream, in seconds.
+  # The stream has arrival_rate * duration_s requests.
   duration_s: 150.0
-  # Arrivals in the first warmup_s seconds are sent but excluded from the metrics.
+  # Requests that start in the first warmup_s seconds are sent but excluded from the summary.
   warmup_s: 20.0
-  # Seconds to wait for in-flight requests after the last arrival.
-  drain_timeout_s: 120.0
   # Fraction of requests with a long prompt. The rest have a short prompt.
   long_fraction: 0.2
   short_prompt_tokens: 256
