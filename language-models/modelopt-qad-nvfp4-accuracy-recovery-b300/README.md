@@ -2,7 +2,7 @@
 
 This recipe quantizes `Qwen/Qwen3-1.7B` to NVFP4 (4-bit floating point) with [NVIDIA Model Optimizer](https://github.com/NVIDIA/Model-Optimizer) and then tries to recover the accuracy that post-training quantization (PTQ) loses. It trains the NVFP4 student with quantization-aware distillation (QAD) against the original bf16 model as teacher, with a forward KL loss on logits. It then exports the student as an NVFP4 checkpoint and compares bf16, PTQ and QAD on all 1,319 GSM8K test questions with vLLM.
 
-The whole run takes about 17 minutes in the container on one 8xB300 node. QAD training takes about 8 minutes (`train_runtime` 468.2 s, 466 steps). The QAD stage runs on all 8 GPUs with FSDP2. The run uses the full node because B300 is offered only as an 8-GPU shape, and FSDP2 shards the student across the 8 GPUs during QAD.
+The run takes 17m 33s in the container on one 8xB300 node. The QAD stage runs on all 8 GPUs with FSDP2. The run uses the full node because B300 is offered only as an 8-GPU shape, and FSDP2 shards the student across the 8 GPUs during QAD.
 
 ## Before you run
 
@@ -34,11 +34,11 @@ Validation run:
 
 | Model | GSM8K accuracy | SE | Diff vs bf16 | Paired SE |
 |---|---|---|---|---|
-| Qwen3-1.7B bf16 | 0.8165 | 0.0107 | | |
-| Qwen3-1.7B NVFP4 PTQ | 0.7240 | 0.0123 | -0.0925 | 0.0119 |
-| Qwen3-1.7B NVFP4 QAD | 0.7619 | 0.0117 | -0.0546 | 0.0119 |
+| Qwen3-1.7B bf16 | 0.8158 | 0.0107 | | |
+| Qwen3-1.7B NVFP4 PTQ | 0.7240 | 0.0123 | -0.0917 | 0.0119 |
+| Qwen3-1.7B NVFP4 QAD | 0.7657 | 0.0117 | -0.0500 | 0.0120 |
 
-QAD minus PTQ is +0.0379 (paired SE 0.0128, 95% CI about [+0.013, +0.063]).
+QAD minus PTQ is +0.0417 (paired SE 0.0131, 95% CI about [+0.016, +0.067]).
 
 ## How it works
 
