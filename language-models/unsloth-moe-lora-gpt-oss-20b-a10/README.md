@@ -2,7 +2,7 @@
 
 This recipe runs QLoRA fine-tuning of `unsloth/gpt-oss-20b` on a single 24 GB A10 using [Unsloth](https://github.com/unslothai/unsloth). gpt-oss-20b is a 21B-parameter mixture-of-experts (MoE) model. Unsloth loads it in 4-bit and trains LoRA adapters (0.44% of parameters) on the `HuggingFaceH4/Multilingual-Thinking` reasoning dataset for 30 steps, then generates a sample answer.
 
-The run takes about 9 minutes in the container.
+The run takes about 8 minutes in the container.
 
 ## Before you run
 
@@ -21,6 +21,15 @@ databricks air run -f workload.yaml --watch
 ## Results
 
 The run prints the training loss, peak GPU memory, time per step and a sample answer. It writes `metrics.json` and `sample.txt` to `<output_root>/<MLflow run ID>/`. Set `save_adapter: true` to also save the LoRA adapter to `<output_root>/<MLflow run ID>/lora_adapter/`. The validation run used `save_adapter: true`.
+
+A validation run on an A10 produced these results:
+
+| Metric | Value |
+|---|---|
+| Peak GPU memory after loading | 12.6 GB |
+| Peak GPU memory during training | 15.8 GB of 23.7 GB |
+| Time per step (batch 1 × 4 accumulation, 1,024 tokens) | 9.8 s |
+| Training loss, first → last logged | 5.74 → 4.81 |
 
 To load a saved adapter in a new process and generate one answer, run this snippet on a GPU. Replace `<MLFLOW_RUN_ID>` with the run's MLflow run ID.
 
