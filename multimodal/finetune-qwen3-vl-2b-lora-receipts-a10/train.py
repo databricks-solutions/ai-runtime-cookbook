@@ -24,7 +24,6 @@ import torch
 import yaml
 from datasets import load_dataset
 from peft import LoraConfig, get_peft_model
-from PIL import Image
 from transformers import (
     AutoImageProcessor,
     AutoProcessor,
@@ -53,8 +52,9 @@ def load_params() -> dict:
 
 
 def load_processor(model_name: str, min_pixels: int, max_pixels: int):
-    # Bounds the visual tokens per receipt (each token covers 28x28 pixels after the 2x2 merge).
-    # Passing size here keeps the bound on every call, including the one used during training.
+    # Bounds the visual tokens per receipt. Qwen3-VL uses 16-pixel patches merged 2x2, so one visual token
+    # covers 32x32 pixels, and max_pixels=602112 allows about 588 tokens. Passing size here keeps the bound
+    # on every call, including the one used during training.
     processor = AutoProcessor.from_pretrained(model_name)
     processor.image_processor = AutoImageProcessor.from_pretrained(
         model_name, size={"shortest_edge": min_pixels, "longest_edge": max_pixels}
@@ -62,9 +62,12 @@ def load_processor(model_name: str, min_pixels: int, max_pixels: int):
     return processor
 
 
-def as_rgb(image) -> Image.Image:
-    """CORD-v2 declares its image column as an Image feature, so rows arrive as PIL images."""
-    return image.convert("RGB")
+def build_prompt(processor, text: str) -> str:
+    return processor.apply_chat_template(
+        [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": text}]}],
+        tokenize=False,
+        add_generation_prompt=True,
+    )
 
 
 def normalize_value(value) -> str:
@@ -141,7 +144,7 @@ class ReceiptDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, i: int) -> dict:
         row = self.rows[i]
-        enc = self.processor(text=[self.prompt_text], images=[as_rgb(row["image"])], return_tensors="pt")
+        enc = self.processor(text=[self.prompt_text], images=[row["image"].convert("RGB")], return_tensors="pt")
         gold = json.loads(row["ground_truth"])["gt_parse"]
         target_ids = torch.tensor(
             self.processor.tokenizer(
@@ -182,20 +185,6 @@ def collate(batch: list[dict], pad_token_id: int) -> dict:
 
 
 @torch.no_grad()
-def validation_loss(model, dataset: ReceiptDataset, pad_token_id: int, batch_size: int) -> float:
-    model.eval()
-    losses = []
-    for start in range(0, len(dataset), batch_size):
-        items = [dataset[i] for i in range(start, min(start + batch_size, len(dataset)))]
-        batch = {k: v.to(model.device) for k, v in collate(items, pad_token_id).items()}
-        loss = model(**batch).loss.item()
-        if not math.isfinite(loss):
-            raise RuntimeError(f"Non-finite validation loss: {loss}")
-        losses.append(loss)
-    return sum(losses) / len(losses)
-
-
-@torch.no_grad()
 def generate_texts(model, processor, rows, prompt_text: str, batch_size: int, max_new_tokens: int) -> list[str]:
     model.eval()
     processor.tokenizer.padding_side = "left"
@@ -205,7 +194,7 @@ def generate_texts(model, processor, rows, prompt_text: str, batch_size: int, ma
         chunk = [rows[i] for i in range(start, min(start + batch_size, len(rows)))]
         enc = processor(
             text=[prompt_text] * len(chunk),
-            images=[as_rgb(r["image"]) for r in chunk],
+            images=[r["image"].convert("RGB") for r in chunk],
             padding=True,
             return_tensors="pt",
         ).to(model.device)
@@ -238,10 +227,30 @@ def summarize(name: str, scored: list[dict]) -> dict:
     }
 
 
-def write_predictions(path: str, scored: list[dict]) -> None:
-    with open(path, "w") as f:
+def evaluate_row(name: str, model, processor, rows, prompt_text: str, batch_size: int, max_new_tokens: int, output_dir: str):
+    """Generate, score, save the raw predictions, and log the summary for one row of the table."""
+    scored = score(generate_texts(model, processor, rows, prompt_text, batch_size, max_new_tokens), rows)
+    with open(os.path.join(output_dir, f"predictions_{name}.jsonl"), "w") as f:
         for i, s in enumerate(scored):
             f.write(json.dumps({"index": i, **s}, ensure_ascii=False) + "\n")
+    metrics = summarize(name, scored)
+    mlflow.log_metrics(metrics)
+    print(f"{name}:", metrics, flush=True)
+    return scored
+
+
+def paired_diff(name: str, tuned_scored: list[dict], other_scored: list[dict]) -> dict:
+    """Tuned minus another row, per receipt. Both rows score the same receipts, so the SE is over the differences."""
+    diff_f1 = [t["field_f1"] - o["field_f1"] for t, o in zip(tuned_scored, other_scored)]
+    diff_em = [float(t["exact"]) - float(o["exact"]) for t, o in zip(tuned_scored, other_scored)]
+    f1_mean, f1_se = mean_se(diff_f1)
+    em_mean, em_se = mean_se(diff_em)
+    return {
+        f"{name}_field_f1": f1_mean,
+        f"{name}_field_f1_se": f1_se,
+        f"{name}_exact_match": em_mean,
+        f"{name}_exact_match_se": em_se,
+    }
 
 
 def main() -> None:
@@ -259,6 +268,7 @@ def main() -> None:
     lora_dropout = float(p["lora_dropout"])
     max_new_tokens = int(p["max_new_tokens"])
     eval_batch_size = int(p["eval_batch_size"])
+    per_device_eval_batch_size = int(p["per_device_eval_batch_size"])
     seed = int(p["seed"])
     output_root = p["output_root"]
 
@@ -278,16 +288,9 @@ def main() -> None:
 
     processor = load_processor(model_name, min_pixels, max_pixels)
     print("image size bounds:", processor.image_processor.size, flush=True)
-    def build_prompt(text: str) -> str:
-        return processor.apply_chat_template(
-            [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": text}]}],
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-
     # Training and the tuned evaluation use PROMPT. The schema prompt is used only by the base baseline.
-    prompt_text = build_prompt(PROMPT)
-    schema_prompt_text = build_prompt(schema_prompt(train_rows))
+    prompt_text = build_prompt(processor, PROMPT)
+    schema_prompt_text = build_prompt(processor, schema_prompt(train_rows))
     pad_token_id = processor.tokenizer.pad_token_id
 
     model = Qwen3VLForConditionalGeneration.from_pretrained(
@@ -311,25 +314,11 @@ def main() -> None:
             }
         )
 
-        # Before: the base model with the same prompt, decoding and scorer as the tuned model.
-        base_val_loss = validation_loss(
-            model, ReceiptDataset(val_rows, processor, prompt_text), pad_token_id, eval_batch_size // 4
+        # Before training: the base model with the same prompt, decoding and scorer as the tuned model.
+        base_scored = evaluate_row("base", model, processor, test_rows, prompt_text, eval_batch_size, max_new_tokens, output_dir)
+        schema_scored = evaluate_row(
+            "base_schema", model, processor, test_rows, schema_prompt_text, eval_batch_size, max_new_tokens, output_dir
         )
-        base_texts = generate_texts(model, processor, test_rows, prompt_text, eval_batch_size, max_new_tokens)
-        base_scored = score(base_texts, test_rows)
-        write_predictions(os.path.join(output_dir, "predictions_base.jsonl"), base_scored)
-        metrics = summarize("base", base_scored)
-        metrics["base_val_loss"] = base_val_loss
-        mlflow.log_metrics(metrics)
-        print("base:", metrics, flush=True)
-
-        # Base with the schema prompt: the fairer baseline, since it names the fields the tuned model learns.
-        schema_texts = generate_texts(model, processor, test_rows, schema_prompt_text, eval_batch_size, max_new_tokens)
-        schema_scored = score(schema_texts, test_rows)
-        write_predictions(os.path.join(output_dir, "predictions_base_schema.jsonl"), schema_scored)
-        schema_metrics = summarize("base_schema", schema_scored)
-        mlflow.log_metrics(schema_metrics)
-        print("base_schema:", schema_metrics, flush=True)
 
         # Train: LoRA on the language model. Gradient checkpointing with use_reentrant=False works
         # with frozen vision inputs, so no enable_input_require_grads() call is needed.
@@ -346,11 +335,11 @@ def main() -> None:
         )
         model.print_trainable_parameters()
 
-        train_dataset = ReceiptDataset(train_rows, processor, prompt_text)
         args = TrainingArguments(
             output_dir="/tmp/qwen3vl-lora-trainer",
             num_train_epochs=epochs,
             per_device_train_batch_size=per_device_batch_size,
+            per_device_eval_batch_size=per_device_eval_batch_size,
             gradient_accumulation_steps=grad_accum,
             learning_rate=learning_rate,
             lr_scheduler_type="cosine",
@@ -366,12 +355,17 @@ def main() -> None:
             dataloader_num_workers=2,
             seed=seed,
         )
+        # The collator masks prompt tokens and pads the image rows. TRL's SFTTrainer would add a pinned trl
+        # dependency for this collator, so the recipe uses Trainer directly.
         trainer = Trainer(
             model=model,
             args=args,
-            train_dataset=train_dataset,
+            train_dataset=ReceiptDataset(train_rows, processor, prompt_text),
+            eval_dataset=ReceiptDataset(val_rows, processor, prompt_text),
             data_collator=lambda batch: collate(batch, pad_token_id),
         )
+        # LoRA starts with B = 0, so this is the base model's validation loss.
+        base_val_loss = trainer.evaluate()["eval_loss"]
         trainer.train()
 
         losses = [h["loss"] for h in trainer.state.log_history if "loss" in h]
@@ -383,41 +377,18 @@ def main() -> None:
         model.save_pretrained(adapter_dir)
         print("saved adapter to", adapter_dir, flush=True)
 
-        # After: the same evaluation on the same test rows.
+        # After training: the same evaluation on the same test rows.
+        tuned_val_loss = trainer.evaluate()["eval_loss"]
         model.config.use_cache = True
-        tuned_val_loss = validation_loss(
-            model, ReceiptDataset(val_rows, processor, prompt_text), pad_token_id, eval_batch_size // 4
-        )
-        tuned_texts = generate_texts(model, processor, test_rows, prompt_text, eval_batch_size, max_new_tokens)
-        tuned_scored = score(tuned_texts, test_rows)
-        write_predictions(os.path.join(output_dir, "predictions_tuned.jsonl"), tuned_scored)
-        metrics = summarize("tuned", tuned_scored)
-        metrics["tuned_val_loss"] = tuned_val_loss
-        mlflow.log_metrics(metrics)
-        print("tuned:", metrics, flush=True)
-
-        # Paired difference: each receipt is scored under both models, so the SE of the difference
-        # is the SE of the per-receipt differences, not a combination of two independent SEs.
-        diff_f1 = [t["field_f1"] - b["field_f1"] for t, b in zip(tuned_scored, base_scored)]
-        diff_em = [float(t["exact"]) - float(b["exact"]) for t, b in zip(tuned_scored, base_scored)]
-        diff_f1_mean, diff_f1_se = mean_se(diff_f1)
-        diff_em_mean, diff_em_se = mean_se(diff_em)
-        schema_diff_f1 = [t["field_f1"] - b["field_f1"] for t, b in zip(tuned_scored, schema_scored)]
-        schema_diff_em = [float(t["exact"]) - float(b["exact"]) for t, b in zip(tuned_scored, schema_scored)]
-        schema_diff_f1_mean, schema_diff_f1_se = mean_se(schema_diff_f1)
-        schema_diff_em_mean, schema_diff_em_se = mean_se(schema_diff_em)
+        tuned_scored = evaluate_row("tuned", model, processor, test_rows, prompt_text, eval_batch_size, max_new_tokens, output_dir)
         final = {
-            "diff_field_f1": diff_f1_mean,
-            "diff_field_f1_se": diff_f1_se,
-            "diff_exact_match": diff_em_mean,
-            "diff_exact_match_se": diff_em_se,
-            "diff_schema_field_f1": schema_diff_f1_mean,
-            "diff_schema_field_f1_se": schema_diff_f1_se,
-            "diff_schema_exact_match": schema_diff_em_mean,
-            "diff_schema_exact_match_se": schema_diff_em_se,
+            "base_val_loss": base_val_loss,
+            "tuned_val_loss": tuned_val_loss,
+            **paired_diff("diff", tuned_scored, base_scored),
+            **paired_diff("diff_schema", tuned_scored, schema_scored),
         }
         mlflow.log_metrics(final)
-        print("difference (tuned - base):", final, flush=True)
+        print("difference (tuned - baselines):", final, flush=True)
 
         mlflow.log_artifact(os.path.join(output_dir, "predictions_base.jsonl"))
         mlflow.log_artifact(os.path.join(output_dir, "predictions_base_schema.jsonl"))

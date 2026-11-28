@@ -32,17 +32,14 @@ command: |
   # AIR may inherit this obsolete setting; Hub 1.x and later use Xet for downloads.
   unset HF_HUB_ENABLE_HF_TRANSFER
   python "$CODE_SOURCE_PATH/train.py"
-  # A new process loads the saved adapter and answers one test receipt with it.
-  python "$CODE_SOURCE_PATH/load_adapter.py"
 
 max_retries: 0
-# The timeout clock starts at submission and includes queue time.
 timeout_minutes: 90
 
 parameters:
   model_name: Qwen/Qwen3-VL-2B-Instruct   # public; no Hugging Face token needed
   dataset_name: naver-clova-ix/cord-v2    # CC-BY-4.0; 800 train, 100 validation, 100 test receipts
-  # Visual token budget per receipt: each token covers 28x28 pixels, so 768 tokens is about 602k pixels.
+  # Visual token budget per receipt. Each token covers 32x32 pixels, so 602112 pixels is about 588 tokens.
   min_pixels: 65536
   max_pixels: 602112
   lora_r: 16
@@ -53,7 +50,8 @@ parameters:
   grad_accum: 4                 # effective batch 8
   learning_rate: 0.0002
   max_new_tokens: 512           # generation cap per receipt
-  eval_batch_size: 16
+  eval_batch_size: 16           # generation batch size
+  per_device_eval_batch_size: 4  # validation-loss batch size
   seed: 42
   # Requires access to this existing volume; replace it with another writable volume if needed.
   output_root: /Volumes/main/default/air_examples/finetune-qwen3-vl-2b-lora-receipts-a10
