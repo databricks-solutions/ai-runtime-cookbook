@@ -31,30 +31,31 @@ Each run writes to `<output_root>/<MLFLOW_RUN_ID>/`:
 - `metrics.json`: utterance counts, hyperparameters, the selected step, the validation WER at each check, and baseline and fine-tuned validation and test WER with their bootstrap standard errors.
 - `test_predictions.jsonl`: each test reference alongside the baseline and fine-tuned transcriptions.
 
-After training, `load_finetuned.py` restores `finetuned.nemo` in a new process and transcribes one test utterance. To load the checkpoint yourself, use the same code:
+To load the checkpoint in a new process and transcribe one AMI test utterance, use this snippet. Replace `<output_root>` and `<MLFLOW_RUN_ID>` with the values from your run.
 
 ```python
-"""Load the fine-tuned Parakeet checkpoint in a fresh process and transcribe one test clip."""
+import io
+from pathlib import Path
 
-import json
-import os
-
+import pyarrow.parquet as pq
+import soundfile as sf
 import torch
-import yaml
+from huggingface_hub import HfApi, hf_hub_download
 from nemo.collections.asr.models import ASRModel
 
-with open(os.environ["HYPERPARAMETERS_PATH"]) as f:
-    P = yaml.safe_load(f)
+checkpoint = Path("<output_root>/<MLFLOW_RUN_ID>/finetuned.nemo")
+model = ASRModel.restore_from(str(checkpoint), map_location=torch.device("cuda")).eval()
 
-checkpoint = f"{P['output_root']}/{os.environ['MLFLOW_RUN_ID']}/finetuned.nemo"
-model = ASRModel.restore_from(checkpoint, map_location=torch.device("cuda")).eval()
-
-# The first test utterance from the training run's scratch manifest, with its normalized reference.
-with open("/tmp/ami_parakeet_data/test_manifest.json") as f:
-    record = json.loads(f.readline())
+# One utterance from the public AMI individual-headset test split, with its transcript.
+files = HfApi().list_repo_files("edinburghcstr/ami", repo_type="dataset", revision="refs/convert/parquet")
+shard = sorted(name for name in files if name.startswith("ihm/test/"))[0]
+parquet = hf_hub_download("edinburghcstr/ami", shard, repo_type="dataset", revision="refs/convert/parquet")
+row = pq.read_table(parquet, columns=["text", "audio"]).slice(0, 1).to_pylist()[0]
+samples, rate = sf.read(io.BytesIO(row["audio"]["bytes"]), dtype="float32")
+sf.write("utterance.wav", samples, rate, subtype="PCM_16")
 with torch.inference_mode():
-    hypothesis = model.transcribe([record["audio_filepath"]], batch_size=1, verbose=False)[0]
-print("Reference:", record["text"])
+    hypothesis = model.transcribe(["utterance.wav"], batch_size=1, verbose=False)[0]
+print("Reference:", row["text"])
 print("Fine-tuned transcription:", hypothesis.text)
 ```
 
