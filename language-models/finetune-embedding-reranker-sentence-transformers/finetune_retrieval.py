@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fine-tune a bi-encoder and a cross-encoder reranker on FiQA and compare test retrieval quality."""
+"""Fine-tune an embedding model on FiQA and compare test retrieval quality with the pretrained model."""
 
 import csv
 import json
@@ -16,9 +16,6 @@ import yaml
 from datasets import Dataset, load_dataset
 from huggingface_hub import hf_hub_download
 from sentence_transformers import (
-    CrossEncoder,
-    CrossEncoderTrainer,
-    CrossEncoderTrainingArguments,
     SentenceTransformer,
     SentenceTransformerTrainer,
     SentenceTransformerTrainingArguments,
@@ -26,7 +23,6 @@ from sentence_transformers import (
     util,
 )
 from sentence_transformers.base.sampler import BatchSamplers
-from sentence_transformers.cross_encoder.losses import BinaryCrossEntropyLoss
 from sentence_transformers.losses import CachedMultipleNegativesRankingLoss
 
 # Text-only EmbeddingGemma 2 loads 270M of its 740M parameters; the vision and audio encoders are not needed here.
@@ -37,11 +33,6 @@ DOCUMENT_TEMPLATE = "title: {title} | text: {text}"
 RECALL_K = 100
 NDCG_K = 10
 SPLITS = ("train", "dev", "test")
-
-
-def require_int(name, value, minimum):
-    if not isinstance(value, int) or value < minimum:
-        raise ValueError(f"{name} must be an integer of at least {minimum}")
 
 
 def load_qrels(repo_name, split):
@@ -112,43 +103,18 @@ def evaluate_rankings(ranked_ids, query_ids, qrels):
     return summary, {f"ndcg_at_{NDCG_K}": ndcg, f"recall_at_{RECALL_K}": recall}
 
 
-def retrieve_and_score(model, corpus_texts, corpus_ids, query_texts, query_ids, qrels, batch_size):
-    corpus_emb = encode(model, corpus_texts, batch_size)
+def score_model(model, corpus_emb, corpus_ids, query_texts, query_ids, qrels, batch_size):
+    """Retrieve the top RECALL_K documents for each query from an already encoded corpus, then score them."""
     query_emb = encode(model, query_texts, batch_size)
     candidates = top_candidates(query_emb, corpus_emb, RECALL_K)
     ranked = [corpus_ids[row].tolist() for row in candidates]
-    summary, per_query = evaluate_rankings(ranked, query_ids, qrels)
-    return summary, per_query, candidates
+    return evaluate_rankings(ranked, query_ids, qrels)
 
 
 def load_embedder(path, dtype, max_seq_length):
     model = SentenceTransformer(path, device="cuda", model_kwargs={"dtype": dtype}, config_kwargs=TEXT_ONLY_CONFIG)
     model.max_seq_length = max_seq_length
     return model
-
-
-def rerank(reranker, query_texts, doc_texts, candidates, depths, batch_size):
-    """Rescores the first max(depths) candidates. Returns ranked corpus indices for each depth.
-
-    Candidates below a depth keep their first-stage order, so Recall@100 is comparable across depths.
-    """
-    max_depth = max(depths)
-    pairs = [
-        (query_texts[row], doc_texts[col])
-        for row in range(len(candidates))
-        for col in candidates[row, :max_depth]
-    ]
-    scores = reranker.predict(
-        pairs, batch_size=batch_size, show_progress_bar=False, convert_to_numpy=True
-    ).reshape(len(candidates), max_depth)
-    results = {}
-    for depth in depths:
-        reordered = []
-        for row in range(len(candidates)):
-            order = np.argsort(-scores[row, :depth], kind="stable")
-            reordered.append(np.concatenate([candidates[row, :depth][order], candidates[row, depth:]]))
-        results[depth] = np.stack(reordered)
-    return results
 
 
 def log_to_mlflow(params, metrics, artifact_paths):
@@ -163,26 +129,16 @@ def main():
     with open(os.environ["HYPERPARAMETERS_PATH"]) as handle:
         p = yaml.safe_load(handle)
 
-    # Open the AIR run before any trainer starts. Both trainers' MLflow callbacks then log into it and do not
-    # end it. Popping the variable keeps the callbacks from starting a second run. KeyError if it is missing.
+    # Open the AIR run before the trainer starts. The trainer's MLflow callback then logs into it and does not
+    # end it. Popping the variable keeps the callback from starting a second run.
     run_id = os.environ.pop("MLFLOW_RUN_ID")
     mlflow.start_run(run_id=run_id)
-    # The callback would log each trainer's arguments as params. The two trainers' values differ, and MLflow
-    # rejects changed values, so the recipe logs its own parameters at the end instead.
+    # The callback would log the trainer's arguments as params. MLFLOW_MAX_LOG_PARAMS=0 skips them, so the
+    # parameters the recipe logs at the end are the ones recorded.
     os.environ["MLFLOW_MAX_LOG_PARAMS"] = "0"
 
-    for name in ("max_seq_length", "embed_batch_size", "mini_batch_size", "embedder_train_batch_size",
-                 "reranker_train_batch_size", "reranker_max_length", "rerank_batch_size",
-                 "negatives_per_positive", "embedder_epochs", "reranker_epochs"):
-        require_int(name, p[name], minimum=1)
-    require_int("negative_range_min", p["negative_range_min"], minimum=0)
-    require_int("seed", p["seed"], minimum=0)
-    if not p["rerank_depths"] or any(not 1 <= depth <= RECALL_K for depth in p["rerank_depths"]):
-        raise ValueError(f"rerank_depths must be between 1 and {RECALL_K}")
-    if p["negative_range_max"] <= p["negative_range_min"]:
-        raise ValueError("negative_range_max must be greater than negative_range_min")
+    # AIR passes values such as 2e-5 as strings, so the learning rate is cast explicitly.
     embedder_lr = float(p["embedder_learning_rate"])
-    reranker_lr = float(p["reranker_learning_rate"])
     if not torch.cuda.is_available():
         raise RuntimeError("This recipe requires a CUDA GPU")
 
@@ -196,31 +152,19 @@ def main():
     corpus = load_dataset(p["dataset_name"], "corpus", split="corpus")
     queries = load_dataset(p["dataset_name"], "queries", split="queries")
     corpus_ids = np.array(corpus["_id"])
-    doc_titles = corpus["title"]
-    doc_texts = corpus["text"]
+    embedder_docs = [
+        DOCUMENT_TEMPLATE.format(title=(title.strip() or "none"), text=text.strip())
+        for title, text in zip(corpus["title"], corpus["text"])
+    ]
     doc_index = {doc_id: i for i, doc_id in enumerate(corpus["_id"])}
     query_text = dict(zip(queries["_id"], queries["text"]))
     qrels = {split: load_qrels(p["qrels_dataset_name"], split) for split in SPLITS}
 
-    # Model inputs use the EmbeddingGemma 2 formats. Reranker inputs use plain title and text.
-    embedder_docs = [
-        DOCUMENT_TEMPLATE.format(title=(title.strip() or "none"), text=text.strip())
-        for title, text in zip(doc_titles, doc_texts)
-    ]
-    plain_docs = [f"{title} {text}".strip() for title, text in zip(doc_titles, doc_texts)]
-
     train_ids = sorted(qrels["train"])
     dev_ids = sorted(qrels["dev"])
     test_ids = sorted(qrels["test"])
-
-    def split_inputs(query_ids):
-        return (
-            [QUERY_TEMPLATE.format(text=query_text[q].strip()) for q in query_ids],
-            [query_text[q].strip() for q in query_ids],
-        )
-
-    dev_queries, dev_plain = split_inputs(dev_ids)
-    test_queries, test_plain = split_inputs(test_ids)
+    dev_queries = [QUERY_TEMPLATE.format(text=query_text[q].strip()) for q in dev_ids]
+    test_queries = [QUERY_TEMPLATE.format(text=query_text[q].strip()) for q in test_ids]
     print(
         f"Corpus: {len(embedder_docs)} documents. Queries: train {len(train_ids)}, "
         f"dev {len(dev_ids)}, test {len(test_ids)}.",
@@ -231,22 +175,21 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="finetune_"))
 
-    # Stage 1: baseline retrieval with the pretrained embedder.
+    # Stage 1: baseline retrieval with the pretrained embedder. The corpus is encoded once and reused for dev and test.
     stage_start = time.perf_counter()
     base = load_embedder(p["embedder_model"], torch.bfloat16, p["max_seq_length"])
-    base_dev, _, _ = retrieve_and_score(base, embedder_docs, corpus_ids, dev_queries, dev_ids, qrels["dev"], p["embed_batch_size"])
-    base_test, base_test_queries, _ = retrieve_and_score(base, embedder_docs, corpus_ids, test_queries, test_ids, qrels["test"], p["embed_batch_size"])
+    base_corpus = encode(base, embedder_docs, p["embed_batch_size"])
+    base_dev, _ = score_model(base, base_corpus, corpus_ids, dev_queries, dev_ids, qrels["dev"], p["embed_batch_size"])
+    base_test, base_test_queries = score_model(
+        base, base_corpus, corpus_ids, test_queries, test_ids, qrels["test"], p["embed_batch_size"]
+    )
     print(f"Base embedder dev: {base_dev}\nBase embedder test: {base_test}", flush=True)
 
     # Stage 2: mine hard negatives for training queries with the pretrained embedder.
-    train_pairs = [
-        (query_text[q].strip(), q, doc)
-        for q in train_ids
-        for doc in sorted(qrels["train"][q])
-    ]
+    train_pairs = [(q, doc) for q in train_ids for doc in sorted(qrels["train"][q])]
     mining_dataset = Dataset.from_dict({
-        "anchor": [QUERY_TEMPLATE.format(text=text) for text, _, _ in train_pairs],
-        "positive": [embedder_docs[doc_index[doc]] for _, _, doc in train_pairs],
+        "anchor": [QUERY_TEMPLATE.format(text=query_text[q].strip()) for q, _ in train_pairs],
+        "positive": [embedder_docs[doc_index[doc]] for _, doc in train_pairs],
     })
     triplets = mine_hard_negatives(
         mining_dataset,
@@ -296,84 +239,21 @@ def main():
     # Reload the saved model so the evaluated weights are the ones written to the volume.
     stage_start = time.perf_counter()
     tuned = load_embedder(str(embedder_dir), torch.bfloat16, p["max_seq_length"])
-    tuned_dev, _, dev_candidates = retrieve_and_score(tuned, embedder_docs, corpus_ids, dev_queries, dev_ids, qrels["dev"], p["embed_batch_size"])
-    tuned_test, tuned_test_queries, test_candidates = retrieve_and_score(tuned, embedder_docs, corpus_ids, test_queries, test_ids, qrels["test"], p["embed_batch_size"])
+    tuned_corpus = encode(tuned, embedder_docs, p["embed_batch_size"])
+    tuned_dev, _ = score_model(tuned, tuned_corpus, corpus_ids, dev_queries, dev_ids, qrels["dev"], p["embed_batch_size"])
+    tuned_test, tuned_test_queries = score_model(
+        tuned, tuned_corpus, corpus_ids, test_queries, test_ids, qrels["test"], p["embed_batch_size"]
+    )
     print(f"Fine-tuned embedder dev: {tuned_dev}\nFine-tuned embedder test: {tuned_test}", flush=True)
     timings["tuned_embedder_eval_seconds"] = time.perf_counter() - stage_start
 
-    # Stage 4: fine-tune the cross-encoder on the same mined triplets, as labeled pairs (1 for positive, 0 for negative).
-    stage_start = time.perf_counter()
-    plain_query_for = {QUERY_TEMPLATE.format(text=text): text for text, _, _ in train_pairs}
-    plain_doc_for = dict(zip(embedder_docs, plain_docs))
-    pair_queries, pair_docs, pair_labels = [], [], []
-    for anchor, positive, negative in zip(triplets["anchor"], triplets["positive"], triplets["negative"]):
-        pair_queries += [plain_query_for[anchor]] * 2
-        pair_docs += [plain_doc_for[positive], plain_doc_for[negative]]
-        pair_labels += [1.0, 0.0]
-    pair_dataset = Dataset.from_dict({"query": pair_queries, "document": pair_docs, "label": pair_labels})
-
-    reranker = CrossEncoder(
-        p["reranker_model"], num_labels=1, max_length=p["reranker_max_length"], device="cuda"
-    )
-    reranker_args = CrossEncoderTrainingArguments(
-        output_dir=str(scratch / "reranker"),
-        num_train_epochs=p["reranker_epochs"],
-        per_device_train_batch_size=p["reranker_train_batch_size"],
-        learning_rate=reranker_lr,
-        warmup_ratio=0.1,
-        bf16=True,
-        logging_steps=50,
-        save_strategy="no",
-        report_to="mlflow",
-        seed=p["seed"],
-    )
-    reranker_trainer = CrossEncoderTrainer(
-        model=reranker,
-        args=reranker_args,
-        train_dataset=pair_dataset,
-        loss=BinaryCrossEntropyLoss(reranker),
-    )
-    reranker_trainer.train()
-    reranker_dir = output_dir / "reranker"
-    reranker.save(str(reranker_dir))
-    timings["reranker_training_seconds"] = time.perf_counter() - stage_start
-
-    # Stage 5: choose the rerank depth on dev, then report test once.
-    stage_start = time.perf_counter()
-    reranker = CrossEncoder(str(reranker_dir), device="cuda", max_length=p["reranker_max_length"])
-    depths = sorted(set(p["rerank_depths"]))
-    dev_reranked = rerank(reranker, dev_plain, plain_docs, dev_candidates, depths, p["rerank_batch_size"])
-    dev_by_depth, dev_per_query = {}, {}
-    for depth in depths:
-        dev_by_depth[depth], dev_per_query[depth] = evaluate_rankings(
-            [corpus_ids[row].tolist() for row in dev_reranked[depth]], dev_ids, qrels["dev"]
-        )
-    best_depth = max(depths, key=lambda depth: (dev_by_depth[depth][f"ndcg_at_{NDCG_K}"], -depth))
-    test_reranked = rerank(reranker, test_plain, plain_docs, test_candidates, [best_depth], p["rerank_batch_size"])
-    test_reranked_scores, test_reranked_per_query = evaluate_rankings(
-        [corpus_ids[row].tolist() for row in test_reranked[best_depth]], test_ids, qrels["test"]
-    )
-    timings["reranking_seconds"] = time.perf_counter() - stage_start
-    dev_ndcg_by_depth = {depth: round(scores[f"ndcg_at_{NDCG_K}"], 4) for depth, scores in dev_by_depth.items()}
-    print(f"Dev nDCG@10 by rerank depth: {dev_ndcg_by_depth}. Chosen depth: {best_depth}.", flush=True)
-
     results = {
-        "test": {
-            "base_embedder": base_test,
-            "fine_tuned_embedder": tuned_test,
-            "fine_tuned_embedder_and_reranker": test_reranked_scores,
-        },
-        "dev": {
-            "base_embedder": base_dev,
-            "fine_tuned_embedder": tuned_dev,
-            "fine_tuned_embedder_and_reranker": dev_by_depth[best_depth],
-        },
-        "reranker_depth_dev_sweep": {str(depth): dev_by_depth[depth] for depth in depths},
-        "selected_rerank_depth": best_depth,
+        "test": {"base_embedder": base_test, "fine_tuned_embedder": tuned_test},
+        "dev": {"base_embedder": base_dev, "fine_tuned_embedder": tuned_dev},
     }
-    # Both systems score the same test queries, so the paired standard error of the
-    # per-query difference is the right uncertainty for each improvement claim.
-    paired = {
+    # Both models score the same test queries, so the paired standard error of the
+    # per-query difference is the right uncertainty for the improvement claim.
+    results["paired_standard_errors"] = {
         "fine_tuned_minus_base": {
             f"ndcg_at_{NDCG_K}_se": paired_standard_error(
                 tuned_test_queries[f"ndcg_at_{NDCG_K}"], base_test_queries[f"ndcg_at_{NDCG_K}"]
@@ -382,27 +262,17 @@ def main():
                 tuned_test_queries[f"recall_at_{RECALL_K}"], base_test_queries[f"recall_at_{RECALL_K}"]
             ),
         },
-        "reranked_minus_fine_tuned": {
-            f"ndcg_at_{NDCG_K}_se": paired_standard_error(
-                test_reranked_per_query[f"ndcg_at_{NDCG_K}"], tuned_test_queries[f"ndcg_at_{NDCG_K}"]
-            ),
-            f"recall_at_{RECALL_K}_se": paired_standard_error(
-                test_reranked_per_query[f"recall_at_{RECALL_K}"], tuned_test_queries[f"recall_at_{RECALL_K}"]
-            ),
-        },
     }
-    results["paired_standard_errors"] = paired
     counts = {
         "corpus_documents": len(embedder_docs),
         "train_queries": len(train_ids),
         "dev_queries": len(dev_ids),
         "test_queries": len(test_ids),
         "mined_triplets": len(triplets),
-        "reranker_training_pairs": len(pair_dataset),
     }
     metrics = {**counts, **timings, "total_seconds": time.perf_counter() - started, "results": results}
     (output_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
-    parameters = {**p, "embedder_learning_rate": embedder_lr, "reranker_learning_rate": reranker_lr}
+    parameters = {**p, "embedder_learning_rate": embedder_lr}
     (output_dir / "parameters.json").write_text(json.dumps(parameters, indent=2) + "\n")
 
     # MLflow metric names cannot contain "@", so the metric keys use "at".
@@ -411,11 +281,11 @@ def main():
         for system, scores in results[split].items():
             for key, value in scores.items():
                 flat_metrics[f"{split}_{system}_{key}"] = value
-    for comparison, se_scores in paired.items():
+    for comparison, se_scores in results["paired_standard_errors"].items():
         for key, value in se_scores.items():
             flat_metrics[f"test_{comparison}_{key}"] = value
     flat_metrics.update(timings)
-    flat_metrics.update({"total_seconds": metrics["total_seconds"], "selected_rerank_depth": best_depth, **counts})
+    flat_metrics.update({"total_seconds": metrics["total_seconds"], **counts})
     log_params = {key: (json.dumps(value) if isinstance(value, list) else str(value)) for key, value in parameters.items()}
     log_to_mlflow(log_params, flat_metrics, [output_dir / "metrics.json", output_dir / "parameters.json"])
     mlflow.end_run()
