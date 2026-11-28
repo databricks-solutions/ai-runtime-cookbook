@@ -254,8 +254,7 @@ def run_training_loop(model: torch.nn.Module, data, params: dict) -> None:
         )
 
     loss = None
-    # dcp.async_save runs collectives on the default group from a background thread, so the stop
-    # flag gets its own gloo group to keep the two from interleaving.
+    # The stop flag gets its own gloo group, off the default group that async checkpoint saves use.
     stop_group = dist.new_group(backend="gloo")
     loop_start = time.perf_counter()
     for step, (batch, ran_out) in enumerate(data):
