@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 
 import mlflow
+import numpy as np
+import supervision as sv
 import torch
 import yaml
 from faster_coco_eval import COCO
@@ -19,7 +21,8 @@ from faster_coco_eval.core.faster_eval_api import COCOeval
 from huggingface_hub import snapshot_download
 from PIL import Image
 from rfdetr import RFDETR, RFDETRNano
-from torchvision.ops import batched_nms, box_iou
+from supervision.metrics import AveragingMethod, F1Score, MetricTarget, Precision, Recall
+from torchvision.ops import batched_nms
 from transformers import Owlv2ForObjectDetection, Owlv2Processor
 
 HF_SPLITS = ("train", "validation", "test")
@@ -100,8 +103,8 @@ def run_labeler(records, image_dir, p, detector, processor, device):
         )
         for record, result in zip(batch, results):
             raw[record["file_name"]] = (
-                result["boxes"].float().cpu().numpy(),
-                result["scores"].float().cpu().numpy(),
+                result["boxes"].cpu().numpy(),
+                result["scores"].cpu().numpy(),
                 result["labels"].cpu().numpy(),
             )
         for image in images:
@@ -127,33 +130,21 @@ def xyxy_to_xywh(box):
     return [x0, y0, x1 - x0, y1 - y0]
 
 
-def detection_f1(records, raw, threshold, nms_iou):
-    """Micro-averaged F1 with class-aware, one-to-one matching at IoU 0.5."""
-    true_positives, prediction_count, ground_truth_count = 0, 0, 0
+def detection_metrics(records, raw, threshold, nms_iou):
+    """Micro-averaged precision, recall and F1 at IoU 0.5, from supervision's class-aware, one-to-one matching."""
+    predictions, targets = [], []
     for record in records:
         boxes, scores, labels = select_detections(raw[record["file_name"]], threshold, nms_iou)
-        prediction_count += len(scores)
-        ground_truth_count += len(record["boxes"])
-        gt_xyxy = torch.tensor(
-            [[x, y, x + w, y + h] for x, y, w, h in record["boxes"]], dtype=torch.float32
-        ).reshape(-1, 4)
-        ious = box_iou(torch.from_numpy(boxes).reshape(-1, 4), gt_xyxy).numpy()
-        matched = set()
-        for row, label in enumerate(labels):
-            # NMS returns detections in descending confidence order.
-            candidates = (
-                (ious[row, index], index)
-                for index, category in enumerate(record["categories"])
-                if index not in matched and category == int(label) + 1
-            )
-            iou, index = max(candidates, default=(0.0, None))
-            if iou >= 0.5:
-                matched.add(index)
-                true_positives += 1
-    precision = true_positives / prediction_count if prediction_count else 0.0
-    recall = true_positives / ground_truth_count if ground_truth_count else 0.0
-    f1 = 2 * true_positives / (prediction_count + ground_truth_count) if prediction_count + ground_truth_count else 0.0
-    return {"precision": precision, "recall": recall, "f1": f1}
+        predictions.append(sv.Detections(xyxy=boxes.reshape(-1, 4), confidence=scores, class_id=labels))
+        # Human categories are COCO ids (class index + 1); the detector's labels are class indices.
+        human_xyxy = np.array([[x, y, x + w, y + h] for x, y, w, h in record["boxes"]], dtype=np.float32)
+        human_classes = np.array(record["categories"], dtype=int) - 1
+        targets.append(sv.Detections(xyxy=human_xyxy.reshape(-1, 4), class_id=human_classes))
+    options = {"metric_target": MetricTarget.BOXES, "averaging_method": AveragingMethod.MICRO}
+    precision = Precision(**options).update(predictions, targets).compute()
+    recall = Recall(**options).update(predictions, targets).compute()
+    f1 = F1Score(**options).update(predictions, targets).compute()
+    return {"precision": precision.precision_at_50, "recall": recall.recall_at_50, "f1": f1.f1_50}
 
 
 def coco_results(image_id, boxes, scores, labels):
@@ -183,7 +174,7 @@ def rfdetr_predictions(model, records, image_dir, threshold=0.01):
 
 
 def coco_map(ground_truth_path, predictions, image_ids):
-    """COCO box mAP@[.50:.95] and mAP@.50 using faster-coco-eval, the backend RF-DETR uses for its own metrics."""
+    """COCO box mAP@[.50:.95] and mAP@.50 using faster-coco-eval, one of RF-DETR's COCO evaluator backends."""
     ground_truth = COCO(str(ground_truth_path))
     evaluator = COCOeval(ground_truth, iouType="bbox")
     evaluator.cocoDt = ground_truth.loadRes(predictions)
@@ -272,12 +263,11 @@ def main():
     splits = {split: read_split(dataset_root, split) for split in HF_SPLITS}
     image_dirs = {split: dataset_root / split for split in HF_SPLITS}
 
-    # Human labels are used only for validation and test.
-    ground_truth_paths = {}
-    for split in ("validation", "test"):
-        path = scratch / f"gt_{split}.json"
-        path.write_text(json.dumps(coco_ground_truth(splits[split], class_names)))
-        ground_truth_paths[split] = path
+    # Human labels are used only for validation and test. The validation labels feed the F1 sweep and RF-DETR's
+    # checkpoint selection; the test labels are used only for the reported mAP.
+    validation_coco = coco_ground_truth(splits["validation"], class_names)
+    test_ground_truth_path = scratch / "gt_test.json"
+    test_ground_truth_path.write_text(json.dumps(coco_ground_truth(splits["test"], class_names)))
     test_image_ids = list(range(1, len(splits["test"]) + 1))
 
     # Run the auto-labeler once per split, then select the threshold on validation only.
@@ -293,14 +283,14 @@ def main():
     }
     threshold_sweep = {}
     for threshold in p["threshold_grid"]:
-        threshold_sweep[str(threshold)] = detection_f1(
+        threshold_sweep[str(threshold)] = detection_metrics(
             splits["validation"], raw["validation"], threshold, p["nms_iou"]
         )
     best_threshold = max(p["threshold_grid"], key=lambda value: threshold_sweep[str(value)]["f1"])
     print(f"Validation sweep: {threshold_sweep}\nSelected threshold: {best_threshold}", flush=True)
 
     labeler_test_predictions = labeler_predictions(splits["test"], raw["test"], best_threshold, p["nms_iou"])
-    labeler_test = coco_map(ground_truth_paths["test"], labeler_test_predictions, test_image_ids)
+    labeler_test = coco_map(test_ground_truth_path, labeler_test_predictions, test_image_ids)
 
     # Build the training annotations independently of the human train labels.
     pseudo_records, pseudo_scores = [], []
@@ -328,8 +318,7 @@ def main():
     pseudo_path = output_dir / "pseudo_labels_train.json"
     pseudo_path.write_text(json.dumps(pseudo_coco, indent=2) + "\n")
 
-    # Validation is the human-labeled split; RF-DETR uses it for best-checkpoint selection only.
-    validation_coco = coco_ground_truth(splits["validation"], class_names)
+    # RF-DETR uses the validation labels for best-checkpoint selection only.
     dataset_dir = stage_dataset(
         scratch / "rfdetr",
         {
@@ -341,7 +330,7 @@ def main():
     checkpoint = train_rfdetr(p, dataset_dir, training_dir)
     model = RFDETR.from_checkpoint(checkpoint)
     test_predictions = rfdetr_predictions(model, splits["test"], image_dirs["test"])
-    rfdetr_test = coco_map(ground_truth_paths["test"], test_predictions, test_image_ids)
+    rfdetr_test = coco_map(test_ground_truth_path, test_predictions, test_image_ids)
     checkpoint_path = output_dir / "rfdetr_best.pth"
     shutil.copy2(checkpoint, checkpoint_path)
 

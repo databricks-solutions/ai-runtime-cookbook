@@ -30,12 +30,17 @@ The AIR MLflow run contains the selected threshold, test mean average precision 
 
 The MLflow run also has RF-DETR's `metrics.csv`, with per-epoch training loss and validation mAP.
 
-To load the checkpoint in a new process, set `output_dir` to `<output_root>/<MLFLOW_RUN_ID>`, set `image` to a PIL image, and run the lines below. The recipe runs the same lines in [check_artifacts.py](check_artifacts.py) after training, in a fresh process, on one test image.
+To load the checkpoint in a new process, run these lines:
 
 ```python
+from pathlib import Path
+
+from PIL import Image
 from rfdetr import RFDETR
 
+output_dir = Path("<output_root>/<MLFLOW_RUN_ID>")
 model = RFDETR.from_checkpoint(output_dir / "rfdetr_best.pth")
+image = Image.open("<path to an RGB image>").convert("RGB")
 detections = model.predict(image, threshold=0.1)
 ```
 
@@ -45,5 +50,3 @@ A run on one A10 took about 17 minutes in the container. Validation F1 at IoU 0.
 | --- | --- | --- |
 | OWLv2 auto-labeler at threshold 0.2 | 0.174 | 0.399 |
 | RF-DETR Nano on pseudo-labels | 0.238 | 0.515 |
-
-The student trained on the 0.2 labels outperforms the labeler on both metrics.
