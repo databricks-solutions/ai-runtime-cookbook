@@ -2,7 +2,7 @@
 
 This recipe runs [SGLang](https://github.com/sgl-project/sglang) offline batch inference on 256 GSM8K questions with `Qwen/Qwen3-8B` on one H100, twice. The first pass is plain decoding. The second pass uses the `AngelSlim/Qwen3-8B_eagle3` EAGLE-3 draft head: the draft proposes several tokens, and the target model verifies them in one forward pass. The recipe compares throughput and reports the mean accept length (tokens produced per target-model forward pass).
 
-The run limits concurrency to 8 requests (`max_running_requests`), the latency-bound regime where speculative decoding helps most. The whole run takes about 8 minutes.
+The run limits concurrency to 8 requests (`max_running_requests`), the latency-bound regime where speculative decoding helps most. The run takes about 5 minutes in the container.
 
 ## Before you run
 
@@ -26,7 +26,7 @@ A validation run on an H100 produced these results:
 
 | Mode | Output tokens/s | Mean accept length |
 |---|---|---|
-| Baseline | 1,136 | 1.00 |
-| EAGLE-3 (3 steps, top-1, 4 draft tokens) | 2,007 | 2.24 |
+| Baseline | 1,137 | 1.00 |
+| EAGLE-3 (3 steps, top-1, 4 draft tokens) | 2,016 | 2.24 |
 
-EAGLE-3 was 1.77× faster in a single validation run; no run-to-run spread was measured. 48% of greedy outputs were identical to the baseline. Speculative decoding doesn't change the target model's output distribution.
+EAGLE-3 was 1.77× faster in a single validation run; no run-to-run spread was measured. 46% of greedy outputs were identical to the baseline. Speculative decoding doesn't change the target model's output distribution.
