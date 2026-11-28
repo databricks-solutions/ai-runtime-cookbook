@@ -49,6 +49,7 @@ embedder = SentenceTransformer(
     str(output_dir / "embedder"),
     config_kwargs={"vision_config": None, "audio_config": None},
 )
+embedder.max_seq_length = 256  # the length the recipe trains and evaluates with
 ```
 
 Results from the validated run (one A10, 57,638 documents, 648 test queries). Standard errors are over test queries:
