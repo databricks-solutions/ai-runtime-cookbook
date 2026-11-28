@@ -36,7 +36,7 @@ The AIR MLflow run contains loss and accuracy curves, test accuracy, and macro F
 - `metrics.json`: final metrics
 - `test_predictions.csv`: paper IDs and predicted topics
 
-To reuse the model, `load_check.py` builds `GraphSAGE` from `train.py` with the saved dimensions, loads the weights with `weights_only=True`, and predicts one test paper's topic. Predictions need the graph as well as the features, so the script builds an adjacency matrix with `mean_adjacency`. The snippet runs the same steps. Here `p` is the workload's parameters as a dictionary, with `output_root` and `dataset_url` set:
+To reuse the model, run the snippet below from this recipe's directory so that it can import `train.py`. It builds `GraphSAGE` with the saved dimensions, loads the weights with `weights_only=True`, and computes the logits for every paper. Predictions need the graph as well as the features, so the snippet builds the adjacency matrix with `mean_adjacency`. Replace `<MLFLOW_RUN_ID>` with the run's ID:
 
 ```python
 import json
@@ -46,6 +46,11 @@ import torch
 
 from train import GraphSAGE, load_data, mean_adjacency
 
+p = {
+    "dataset_url": "https://snap.stanford.edu/ogb/data/nodeproppred/arxiv.zip",
+    "data_root": "/tmp/graph-node-classification-graphsage",
+    "output_root": "/Volumes/main/default/air_examples/graph-node-classification-graphsage",
+}
 output_dir = Path(p["output_root"]) / "<MLFLOW_RUN_ID>"
 config = json.loads((output_dir / "model_config.json").read_text())
 model = GraphSAGE(**config)
