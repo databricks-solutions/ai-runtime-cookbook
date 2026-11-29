@@ -52,6 +52,7 @@ uv run --frozen --no-dev python /path/to/evaluate_holdout.py \
     --finetuned-config <work_dir>/checkpoints/finetune_config.yaml \
     --base-model <work_dir>/weights/final_model.pth \
     --base-config <work_dir>/weights/curriculum_medium.yaml \
+    --eval-rows 2500 \
     --output evaluation.json
 ```
 
