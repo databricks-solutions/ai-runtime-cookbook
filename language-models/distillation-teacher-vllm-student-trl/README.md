@@ -14,17 +14,15 @@ databricks air run -f workload.yaml --watch
 
 The run prints each stage's results. It writes `summary.json` to `<output_root>/<MLflow run ID>/` and logs the metrics to MLflow.
 
-A validation run on an H100 produced these results:
+Two validation runs on an H100 produced these results:
 
-| Stage | Result |
-|---|---|
-| Teacher batch generation | 3,882 of 4,000 questions solved correctly, in 176 s |
-| Student fine-tuning | 3,882 examples × 2 epochs, in 105 s |
-| Student GSM8K accuracy (1,319 questions) | 47.1% → 51.2% |
+| Stage | Run 1 | Run 2 |
+|---|---|---|
+| Teacher batch generation | 3,882 of 4,000 solved, in 176 s | 3,889 of 4,000 solved, in 172 s |
+| Student fine-tuning | 3,882 examples × 2 epochs, in 105 s | 3,889 examples × 2 epochs, in 105 s |
+| Student GSM8K accuracy (1,319 questions) | 47.1% → 51.2% | 47.1% → 49.9% |
 
-A second validation run gave 3,889 of 4,000 questions solved correctly in 172 s, and student accuracy of 47.1% → 49.9%.
-
-With 1,319 questions, each accuracy has a standard error of about 1.4 points, and their difference about 1.9 points if the two evaluations are treated as independent. The 4.1-point and 2.8-point gains are about 2.1 and 1.4 times that. The test set is only used for this report. No checkpoint is selected on it.
+With 1,319 questions, each accuracy has a standard error of about 1.4 points, and their difference about 1.9 points if the two evaluations are treated as independent. The 4.1-point and 2.8-point gains are about 2.1 and 1.4 times that, so only the first run's gain is clearly larger than the measurement noise. The test set is only used for this report. No checkpoint is selected on it.
 
 Notes:
 
