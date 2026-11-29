@@ -37,8 +37,6 @@ def run(label, prompts, **spec_kwargs):
         model_path=P["model_name"],
         mem_fraction_static=0.75,
         max_running_requests=P["max_running_requests"],
-        # The FlashInfer sampler JIT-compiles kernels that need extra CUDA headers.
-        sampling_backend="pytorch",
         **spec_kwargs,
     )
     sampling = {"temperature": 0.0, "max_new_tokens": P["max_new_tokens"]}
