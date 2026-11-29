@@ -52,22 +52,25 @@ def load_params() -> dict:
 
 
 def ensure_uc_schema(catalog: str, schema: str) -> None:
-    """Create the target UC schema if missing, so a fresh catalog works with no manual setup."""
-    from databricks.sdk import WorkspaceClient
+    """Create the target UC schema if missing, so a fresh catalog works with no manual setup.
 
+    An existing schema (e.g. ``main.default``) is left untouched, so registering into it only
+    needs ``USE CATALOG`` + ``USE SCHEMA`` + ``CREATE MODEL`` — not ``CREATE SCHEMA`` on the
+    catalog.
+    """
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.errors import NotFound
+
+    client = WorkspaceClient()
+    full_name = f"{catalog}.{schema}"
     try:
-        WorkspaceClient().schemas.create(name=schema, catalog_name=catalog)
-        print(f"Created schema {catalog}.{schema}")
-    except Exception as e:  # noqa: BLE001
-        msg = str(e).lower()
-        if "already exists" in msg:
-            return
-        if any(t in msg for t in ("permission", "denied", "does not have", "unauthorized")):
-            raise RuntimeError(
-                f"Cannot create {catalog}.{schema}: grant CREATE on catalog '{catalog}', or set "
-                f"uc_catalog/uc_schema to an existing schema you can write to."
-            ) from e
-        raise
+        client.schemas.get(full_name)
+        print(f"Schema {full_name} already exists")
+    except NotFound:
+        # Needs USE CATALOG + CREATE SCHEMA on the catalog; UC's error names the missing
+        # privilege if the grant is absent.
+        client.schemas.create(name=schema, catalog_name=catalog)
+        print(f"Created schema {full_name}")
 
 
 def compute_metrics(eval_pred):
