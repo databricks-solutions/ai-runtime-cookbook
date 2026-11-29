@@ -10,7 +10,7 @@ The recipe reports the upstream training and validation losses. The model is tra
 
 A low loss does not mean good anomaly detection. The two are different. To measure detection quality, you score labeled data that has both normal and anomalous rows, then compare the scores to the labels. A common metric is average precision. The recipe runs this step on the held-out test set and reports the result. See [Evaluate on the held-out test set](#evaluate-on-the-held-out-test-set) below.
 
-The validation loss is stochastic, so it changes from epoch to epoch. The epoch with the lowest validation loss becomes the best checkpoint. The workload takes about 10 minutes to run.
+The validation loss is stochastic, so it changes from epoch to epoch. The epoch with the lowest validation loss becomes the best checkpoint. The workload takes about seven minutes in the container.
 
 ## Before you run
 
