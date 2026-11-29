@@ -46,8 +46,7 @@ def build_backtest(series_list, ids, horizon, context_length, seasonal_period, n
     MASE divides by that scale. The same scale is the MASE denominator at every origin of the series.
     """
     span = num_windows * horizon
-    out = {key: [] for key in ("ids", "scales", "train_inputs", "validation_inputs", "test_contexts")}
-    out.update({key: [] for key in ("test_actuals", "test_seasonal", "test_task_series")})
+    out = {key: [] for key in ("ids", "train_inputs", "validation_inputs", "test_contexts", "test_actuals", "test_seasonal", "test_task_series", "test_scales")}
     for series_id, values in zip(ids, series_list):
         test_start = len(values) - span
         val_start = test_start - span
@@ -56,7 +55,6 @@ def build_backtest(series_list, ids, horizon, context_length, seasonal_period, n
             continue
         slot = len(out["ids"])
         out["ids"].append(series_id)
-        out["scales"].append(scale)
         out["train_inputs"].append(values[:val_start])
         for window in range(num_windows):
             cut = val_start + window * horizon
@@ -68,11 +66,10 @@ def build_backtest(series_list, ids, horizon, context_length, seasonal_period, n
             out["test_actuals"].append(values[cut : cut + horizon])
             out["test_seasonal"].append(np.resize(context[-seasonal_period:], horizon))
             out["test_task_series"].append(slot)
-    out["scales"] = np.asarray(out["scales"])
+            out["test_scales"].append(scale)
     out["test_actuals"] = np.stack(out["test_actuals"])
     out["test_seasonal"] = np.stack(out["test_seasonal"])
     out["test_task_series"] = np.asarray(out["test_task_series"])
-    out["test_scales"] = out["scales"][out["test_task_series"]]
     return out
 
 
