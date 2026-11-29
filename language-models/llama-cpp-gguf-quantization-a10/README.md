@@ -20,7 +20,7 @@ databricks air run -f workload.yaml --watch
 
 The recipe builds llama.cpp with CUDA for sm_86 from the source vendored in the pinned `llama-cpp-python==0.3.37` source distribution (llama.cpp commit `a956a852c`). The package index serves that source, so no GitHub clone is needed. The Python wheel is not installed.
 
-Time in the container at default parameters: about 64 minutes, including the llama.cpp build, the model downloads and the Q2_K quantization. The build time is not measured separately. Queue time is not included.
+Time in the container at default parameters: 1h 03m 56s, including the llama.cpp build, the model downloads and the Q2_K quantization. The build time is not measured separately. Queue time is not included.
 
 ## What the run does
 
@@ -37,7 +37,7 @@ The GGUF replies begin with an empty `<think></think>` block: 500 of 500 replies
 
 Accuracy compares the number after `####` (or the last number in the reply) with the gold answer as a number. Each configuration gets a paired difference from bf16 on the same questions. Its standard error is the standard error of the mean per-question difference.
 
-The 500 questions are a seeded random sample (seed 0) of the 1,319-question test split. The sample keeps the container time for four configurations on one A10 within the recipe's time budget. The wall time of each pass in the default run was 335.8 s (bf16), 294.3 s (Q8_0), 238.0 s (Q4_K_M) and 250.5 s (Q2_K), so these four passes took about 19 minutes in total.
+The 500 questions are a seeded random sample (seed 0) of the 1,319-question test split. The sample keeps the container time for four configurations on one A10 within the recipe's time budget. The wall time of each pass in the default run was 336.0 s (bf16), 297.7 s (Q8_0), 241.1 s (Q4_K_M) and 248.1 s (Q2_K), so these four passes took about 19 minutes in total.
 
 Output tokens per second is total completion tokens divided by the wall time of the whole pass. The pass includes the ramp-up and tail of each run.
 
@@ -55,15 +55,15 @@ The AIR MLflow run has the same figures as `gsm8k_accuracy_<config>`, `output_to
 
 | Config | Weights (GB) | GSM8K accuracy (± SE) | Diff. vs bf16 (± SE) | Output tokens/s | Peak GPU memory (MiB) |
 |---|---|---|---|---|---|
-| bf16 (vLLM) | 16.38 | 0.926 ± 0.012 | - | 394 | 19,781 |
-| Q8_0 | 8.71 | 0.926 ± 0.012 | +0.000 ± 0.007 | 448 | 10,401 |
-| Q4_K_M | 5.03 | 0.914 ± 0.013 | −0.012 ± 0.010 | 567 | 7,187 |
-| Q2_K | 3.28 | 0.628 ± 0.022 | −0.298 ± 0.022 | 589 | 5,665 |
+| bf16 (vLLM) | 16.38 | 0.928 ± 0.012 | - | 393 | 19,781 |
+| Q8_0 | 8.71 | 0.928 ± 0.012 | +0.000 ± 0.009 | 448 | 10,401 |
+| Q4_K_M | 5.03 | 0.916 ± 0.012 | −0.012 ± 0.011 | 558 | 7,187 |
+| Q2_K | 3.28 | 0.616 ± 0.022 | −0.312 ± 0.022 | 579 | 5,665 |
 
 These are the measured values from one default run on a single A10, 500 questions each. Each configuration answered the same 500 questions.
 
-The paired comparison uses discordant pair counts (bf16 right and config wrong, then the reverse): Q8_0 6 and 6, Q4_K_M 16 and 10, Q2_K 155 and 6. The Q8_0 and Q4_K_M differences are within about one standard error of zero. The Q2_K loss is large and clearly outside its standard error.
+The paired comparison uses discordant pair counts (bf16 right and config wrong, then the reverse): Q8_0 10 and 10, Q4_K_M 18 and 12, Q2_K 162 and 6. The Q8_0 and Q4_K_M differences are within about one standard error of zero. The Q2_K loss is large and clearly outside its standard error.
 
-The Q2_K drop applies to this file only: a plain Q2_K requantized from the Q8_0 GGUF, with no importance matrix. It is not a measurement of 2-bit GGUF quantizations in general. Part of the loss is runaway generation: 78 of 500 Q2_K replies hit the 512-token limit, against 8 to 11 for the other configurations. A truncated reply has no `####` answer, so it is scored from the last number in the text. The results do not separate those replies from wrong final answers.
+The Q2_K drop applies to this file only: a plain Q2_K requantized from the Q8_0 GGUF, with no importance matrix. It is not a measurement of 2-bit GGUF quantizations in general. Part of the loss is runaway generation: 70 of 500 Q2_K replies hit the 512-token limit, against 7 to 12 for the other configurations. A truncated reply has no `####` answer, so it is scored from the last number in the text. The results do not separate those replies from wrong final answers.
 
-Throughput compares two engines with their own defaults at the same request concurrency, so the gap between configurations mixes engine differences with quantization effects. For example, Q8_0 at 448 tokens/s versus bf16 at 394 tokens/s is not a pure quantization effect. bf16 had a KV cache of 24,160 tokens. The tokens/s figures are not tuned best cases for either engine, and the three llama.cpp configurations were not run at other concurrency levels.
+Throughput compares two engines with their own defaults at the same request concurrency, so the gap between configurations mixes engine differences with quantization effects. For example, Q8_0 at 448 tokens/s versus bf16 at 393 tokens/s is not a pure quantization effect. bf16 had a KV cache of 24,160 tokens. The tokens/s figures are not tuned best cases for either engine, and the three llama.cpp configurations were not run at other concurrency levels.
