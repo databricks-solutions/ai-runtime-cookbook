@@ -4,7 +4,7 @@ This recipe fine-tunes `answerdotai/ModernBERT-base` into a 4-way AG News topic 
 
 ## Before you run
 
-Set `parameters.uc_catalog` / `parameters.uc_schema` to a Unity Catalog location you can write to; the schema is auto-created when you have `CREATE` on the catalog. Each run registers a new version of `<uc_catalog>.<uc_schema>.<registered_model_name>` (default `main.default.modernbert_agnews`). Both the model and dataset are public, so no Hugging Face token is needed.
+Set `parameters.uc_catalog` / `parameters.uc_schema` to a Unity Catalog location you can write to. If the schema doesn't exist, the recipe creates it, which needs `USE CATALOG` and `CREATE SCHEMA` on the catalog. If it already exists, as `main.default` usually does, you need `USE CATALOG`, `USE SCHEMA` and `CREATE MODEL` on it. Each run registers a new version of `<uc_catalog>.<uc_schema>.<registered_model_name>` (default `main.default.modernbert_agnews`). Both the model and dataset are public, so no Hugging Face token is needed.
 
 ## Run
 
