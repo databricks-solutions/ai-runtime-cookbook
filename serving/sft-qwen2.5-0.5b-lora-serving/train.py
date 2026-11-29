@@ -102,7 +102,7 @@ def train(params: dict, run_dir: Path) -> dict:
             "dataset": params["dataset_name"],
             "train_examples": len(train_data),
             "eval_examples": len(eval_data),
-            "data_seed": 42,
+            "data_split_seed": 42,
             "max_steps": config.max_steps,
             "max_train_minutes": params["max_train_minutes"],
             "learning_rate": config.learning_rate,
