@@ -4,7 +4,7 @@ This recipe asks whether fine-tuning a time-series foundation model beats zero-s
 
 The existing [zero-shot Chronos-2 recipe](../time-series-forecasting-chronos-2/) covers forecasting without fine-tuning. This recipe covers the decision after that: whether to fine-tune, and which mode to use.
 
-Data comes from the `monash_electricity_hourly` config of [autogluon/chronos_datasets](https://huggingface.co/datasets/autogluon/chronos_datasets), licensed CC BY 4.0. It has 321 hourly client series of 26,304 points each. One series is dropped because its seasonal-naive scale over the 2,048 points before the test period is zero. That scale reads only pre-test data. The 320 kept series all have a non-zero scale.
+Data comes from the `monash_electricity_hourly` config of [autogluon/chronos_datasets](https://huggingface.co/datasets/autogluon/chronos_datasets), licensed CC BY 4.0. It has 321 hourly client series of 26,304 points each. One series is dropped because its MASE scale (defined under Metrics below) is zero, which leaves 320 series.
 
 The last 14 days (336 hours) are the test set. It is cut into 14 consecutive daily origins of 24 hours each. The 14 days before it are the validation set. Training inputs end where validation starts. Validation inputs end at their last validation target, which is before the test set. Test targets are never used for fine-tuning, checkpoint selection, or hyperparameters.
 
@@ -42,9 +42,9 @@ databricks air run -f workload.yaml --watch
 
 ## Results
 
-One run, on 320 series and 4,480 test tasks (320 series times 14 origins). Container time was 10 minutes 47 seconds. That includes 40 seconds of environment setup. The LoRA fit took 256 seconds and the full fit took 290 seconds.
+One run, on 320 series and 4,480 test tasks (320 series times 14 origins). Container time was 9 minutes 4 seconds. The LoRA fit took 236 seconds and the full fit took 229 seconds.
 
-Full fine-tuning is slightly better than zero-shot on both metrics, and both intervals exclude zero. LoRA is slightly worse on MASE, and its interval excludes zero. Its WQL difference from zero-shot is not distinguishable from zero. The full fine-tune's MASE gain is about 0.4% of zero-shot MASE, which is small. The standard errors and intervals are conditional on this single 14-day test period. Other periods could change the ranking.
+Full fine-tuning is slightly better than zero-shot on both metrics, and both intervals exclude zero. LoRA is slightly worse on MASE, and its interval excludes zero. Its WQL difference from zero-shot is not distinguishable from zero. The full fine-tune's MASE gain is about 0.5% of zero-shot MASE, which is small. The standard errors and intervals are conditional on this single 14-day test period. Other periods could change the ranking.
 
 | Method | MASE (mean ± SE over series) | WQL (mean ± SE over series) |
 |---|---|---|
@@ -57,15 +57,15 @@ Paired differences over series (negative is better), with paired bootstrap 95% i
 
 | Comparison | MASE diff (95% CI) | WQL diff (95% CI) |
 |---|---|---|
-| LoRA minus zero-shot | +0.0013 (+0.0009, +0.0018) | +0.000037 (−0.000007, +0.000082) |
-| Full minus zero-shot | −0.0053 (−0.0069, −0.0038) | −0.00034 (−0.00058, −0.00010) |
-| LoRA minus full | +0.0067 (+0.0052, +0.0082) | +0.00038 (+0.00017, +0.00058) |
+| LoRA minus zero-shot | +0.0013 (+0.0008, +0.0018) | +0.000032 (−0.000013, +0.000076) |
+| Full minus zero-shot | −0.0056 (−0.0072, −0.0040) | −0.00035 (−0.00059, −0.00011) |
+| LoRA minus full | +0.0069 (+0.0054, +0.0084) | +0.00038 (+0.00018, +0.00059) |
 
 Caveat: Chronos-2's pretraining data is not checked here, so this dataset may overlap with it. If it does, the zero-shot numbers may be optimistic. So this result can't tell "fine-tuning doesn't help" apart from "zero-shot already saw this data". The paired comparison between methods still uses the same inputs.
 
 The run writes `lora/finetuned-ckpt` and `full/finetuned-ckpt` under `<output_root>/<MLFLOW_RUN_ID>/`. The LoRA checkpoint is an adapter on `amazon/chronos-2`. `per_series_metrics.csv` and `comparison.json` hold the per-series scores and the comparison. The AIR MLflow run has the summary metrics, the training and validation loss curves, and these two files under `backtest/`.
 
-To load a fine-tuned checkpoint in a new process, replace `<output_root>` and `<MLFLOW_RUN_ID>` and run this:
+To load a fine-tuned checkpoint in a new process, replace `<output_root>` and `<MLFLOW_RUN_ID>` and run this. The snippet needs a GPU (`device_map="cuda"`) and read access to the volume at `<output_root>`. `full/finetuned-ckpt` loads the same way: change `lora` in the path to `full`.
 
 ```python
 from pathlib import Path
