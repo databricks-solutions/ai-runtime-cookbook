@@ -15,7 +15,6 @@ randomly-initialized classifier head is kept trainable via ``modules_to_save``
 Hyperparameters are read from the YAML block passed by ``air`` via HYPERPARAMETERS_PATH.
 """
 
-import contextlib
 import os
 
 # HF caches must live on a writable path (the default /root/.cache is read-only
@@ -70,9 +69,10 @@ def main():
     max_steps = int(p.get("max_steps", -1))
 
     # Per-attempt output dir keyed by the AIR MLflow run, so reruns and retries
-    # don't overwrite a previous run's adapter.
-    run_id = os.environ.get("MLFLOW_RUN_ID")
-    output_dir = f"{output_root}/{run_id}" if run_id else output_root
+    # don't overwrite a previous run's adapter. Read before training: MLflow
+    # clears MLFLOW_RUN_ID when the trainer ends the run.
+    run_id = os.environ["MLFLOW_RUN_ID"]
+    output_dir = f"{output_root}/{run_id}"
 
     # --- Data (public IMDB) ---
     tokenizer = AutoTokenizer.from_pretrained(model_name)
@@ -145,10 +145,9 @@ def main():
     # callback is removed and the run is reopened by ID for the final evaluation.
     trainer.train()
     trainer.remove_callback(MLflowCallback)
-    with mlflow.start_run(run_id=run_id) if run_id else contextlib.nullcontext():
-        eval_metrics = trainer.evaluate()
-        if run_id:
-            mlflow.log_metrics({k: float(v) for k, v in eval_metrics.items() if isinstance(v, (int, float))})
+    eval_metrics = trainer.evaluate()
+    with mlflow.start_run(run_id=run_id):
+        mlflow.log_metrics(eval_metrics)
     print(f"\nEval accuracy: {eval_metrics['eval_accuracy']:.4f}  |  f1: {eval_metrics['eval_f1']:.4f}", flush=True)
 
     # Save the LoRA adapter (+ the classifier head via modules_to_save) and tokenizer.
