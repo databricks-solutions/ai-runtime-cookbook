@@ -76,13 +76,11 @@ def main():
     # prep_data.py stages the datasets under <output_root>/data (stable across
     # runs). Checkpoints and the final model go under a per-attempt directory
     # keyed by the AIR MLflow run id, so reruns and retries never overwrite each
-    # other (falls back to an lr/epoch tag for local runs with no run id).
+    # other.
     data_dir = f"{output_root}/data"
-    run_id = os.environ.get("MLFLOW_RUN_ID") or f"lr{learning_rate}_ep{num_epochs}"
+    # Read before training: MLflow clears MLFLOW_RUN_ID when the callback ends the run.
+    run_id = os.environ["MLFLOW_RUN_ID"]
     attempt_base = f"{output_root}/{run_id}"
-    # Read the AIR run ID before training: MLflow clears MLFLOW_RUN_ID when the
-    # callback ends the run.
-    mlflow_run_id = os.environ["MLFLOW_RUN_ID"]
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
 
     # Write embedded DeepSpeed config to a temp file (HF Trainer needs a path).
@@ -191,7 +189,7 @@ def main():
         print("\nTraining complete!", flush=True)
         print(f"  Train loss: {metrics['train_loss']:.4f}", flush=True)
         print(f"  Eval loss:  {eval_metrics['eval_loss']:.4f}", flush=True)
-        with mlflow.start_run(run_id=mlflow_run_id):
+        with mlflow.start_run(run_id=run_id):
             mlflow.log_metrics(eval_metrics, step=trainer.state.global_step)
 
     final_path = f"{attempt_base}/final"
