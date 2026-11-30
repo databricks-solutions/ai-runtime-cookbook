@@ -29,7 +29,7 @@ LONG_PROMPT_TOKENS = 1024
 PROMPTS_PATH = Path("/tmp/disagg_prompts.jsonl")
 HERE = Path(__file__).resolve().parent
 ROUTER_SCRIPT = HERE / "disagg_router.py"
-VLLM_BIN = os.path.join(os.path.dirname(sys.executable), "vllm")
+VLLM_BIN = "vllm"
 
 with open(os.environ["HYPERPARAMETERS_PATH"]) as f:
     P = yaml.safe_load(f)
@@ -71,7 +71,7 @@ def instance_specs(layout):
 
 def vllm_cmd(spec):
     cmd = [
-        VLLM_BIN if os.path.exists(VLLM_BIN) else "vllm",
+        VLLM_BIN,
         "serve",
         P["model_name"],
         "--served-model-name",
@@ -188,7 +188,7 @@ def write_prompts(tokenizer):
 def run_bench(layout_dir, num_prompts):
     """Open-loop Poisson arrivals at arrival_rate, greedy output of a fixed length, ignoring EOS."""
     cmd = [
-        VLLM_BIN if os.path.exists(VLLM_BIN) else "vllm",
+        VLLM_BIN,
         "bench",
         "serve",
         "--backend",
@@ -252,36 +252,29 @@ def bootstrap_se(ttft_ms, itl_ms, seed):
 
 
 def summarize(layout, bench):
-    """Latency and throughput over the requests that start after the warm-up window."""
+    """Latency and throughput over the benchmark requests after vLLM's warm-up."""
     if bench["failed"]:
         first = next(e for e in bench["errors"] if e)
         raise RuntimeError(f"{layout}: {bench['failed']} requests failed; first error: {first}")
-    warmup_s = float(P["warmup_s"])
-    start = np.asarray(bench["start_times"], dtype=float)
-    t0 = start.min()
-    keep = np.flatnonzero(start - t0 >= warmup_s)
-    ttft_ms = np.asarray([bench["ttfts"][i] for i in keep]) * 1e3
-    itl_ms = [np.asarray(bench["itls"][i]) * 1e3 for i in keep]
-    end = np.asarray([start[i] + bench["latencies"][i] for i in keep])
-    out_tokens = np.asarray(bench["output_lens"])[keep]
-    prompt_lens = np.asarray(bench["input_lens"])[keep]
-    window_s = end.max() - (t0 + warmup_s)
-    completed_rate = bench["completed"] / bench["duration"]
+    ttft_ms = np.asarray(bench["ttfts"]) * 1e3
+    itl_ms = [np.asarray(itl) * 1e3 for itl in bench["itls"]]
+    prompt_lens = np.asarray(bench["input_lens"])
+    completed_rate = bench["request_throughput"]
     summary = {
-        "requests_measured": int(len(keep)),
+        "requests_measured": int(bench["completed"]),
         "completed": int(bench["completed"]),
         "failed": int(bench["failed"]),
         "offered_rate_rps": float(P["arrival_rate"]),
         "completed_rate_rps": float(completed_rate),
         "keeps_up": bool(completed_rate >= 0.95 * float(P["arrival_rate"])),
-        "measured_window_s": float(window_s),
-        "output_tokens_per_s": float(out_tokens.sum() / window_s),
-        "measured_input_tokens_mean": float(prompt_lens.mean()),
+        "measured_window_s": float(bench["duration"]),
+        "output_tokens_per_s": float(bench["output_throughput"]),
+        "measured_input_tokens_mean": float(bench["total_input_tokens"] / bench["completed"]),
         "long_fraction_measured": float((prompt_lens > LONG_PROMPT_TOKENS).mean()),
-        "ttft_ms_p50": float(np.percentile(ttft_ms, 50)),
-        "ttft_ms_p99": float(np.percentile(ttft_ms, 99)),
-        "itl_ms_p50": float(np.percentile(np.concatenate(itl_ms), 50)),
-        "itl_ms_p99": float(np.percentile(np.concatenate(itl_ms), 99)),
+        "ttft_ms_p50": float(bench["p50_ttft_ms"]),
+        "ttft_ms_p99": float(bench["p99_ttft_ms"]),
+        "itl_ms_p50": float(bench["p50_itl_ms"]),
+        "itl_ms_p99": float(bench["p99_itl_ms"]),
     }
     summary.update(bootstrap_se(ttft_ms, itl_ms, int(P["seed"])))
     for name, mask in (
@@ -343,7 +336,6 @@ def log_to_mlflow(run_id, summaries, comparison):
         "prefill_instances": int(P["prefill_instances"]),
         "arrival_rate_rps": float(P["arrival_rate"]),
         "duration_s": float(P["duration_s"]),
-        "warmup_s": float(P["warmup_s"]),
         "long_fraction": float(P["long_fraction"]),
         "seed": int(P["seed"]),
     }

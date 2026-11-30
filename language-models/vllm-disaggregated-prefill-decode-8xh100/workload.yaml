@@ -47,8 +47,6 @@ parameters:
   arrival_rate: 24.0
   # The stream has arrival_rate * duration_s requests.
   duration_s: 150.0
-  # Requests that start in the first warmup_s seconds are sent but excluded from the summary.
-  warmup_s: 20.0
   # Fraction of requests with a long prompt. The rest have a short prompt.
   long_fraction: 0.2
   short_prompt_tokens: 256
