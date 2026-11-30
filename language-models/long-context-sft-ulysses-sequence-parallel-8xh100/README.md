@@ -31,8 +31,8 @@ Each point runs two warm-up steps excluded from timing and then 3 timed optimize
 
 ## How it works
 
-- `train_sp.py` runs one point. It builds sequences of up to 131,072 tokens by concatenating chat-formatted conversations. Attention is not masked across these boundaries. Prompt tokens are excluded from the loss.
-- Every point uses static YaRN RoPE scaling (`rope_type: yarn`, `factor: 4.0`, `original_max_position_embeddings: 32768`), including the 16K points. Both SP settings use the same scaling.
+- `train_sp.py` runs one point. Most LongAlign conversations are 8K to 64K tokens, so it builds sequences of up to 131,072 tokens by concatenating chat-formatted conversations. Attention is not masked across these boundaries. Prompt tokens are excluded from the loss.
+- Qwen3-8B is trained to 32,768 tokens, so every point uses the static YaRN RoPE scaling its model card documents for 131,072 tokens (`rope_type: yarn`, `factor: 4.0`, `original_max_position_embeddings: 32768`), including the 16K points. Both SP settings use the same scaling.
 - With SP=8, `accelerate` (`ParallelismConfig(sp_backend="deepspeed", sp_size=8)`) splits each sequence along the sequence dimension and exchanges heads with all-to-all. The loader pre-shifts labels. `sp_loss` combines per-shard mean losses, weighted by each shard's count of non-ignored labels. A shard without assistant tokens contributes a finite zero term.
 - `sweep.py` runs each point as a separate `accelerate launch`. Only the sweep process logs metrics and artifacts to the existing AIR MLflow run.
 
