@@ -69,14 +69,19 @@ def build_prompt(processor, text: str) -> str:
     )
 
 
-def sft_dataset(rows, prompt_text: str):
-    """Prompt-completion rows for ``SFTTrainer``: the chat-templated prompt and the receipt image as
-    the prompt, the gold JSON followed by the end marker as the completion. The completion ends with
-    ``<|im_end|>`` so the model learns to stop after the JSON."""
+def sft_dataset(rows):
+    """Conversational prompt-completion rows for ``SFTTrainer``: the user turn is the receipt image
+    and PROMPT, the assistant turn is the gold JSON. The vision collator attaches the image from the
+    ``image`` column and applies the processor's chat template, which adds the end marker."""
     return rows.map(
         lambda row: {
-            "prompt": prompt_text,
-            "completion": json.dumps(json.loads(row["ground_truth"])["gt_parse"], ensure_ascii=False) + "<|im_end|>",
+            "prompt": [{"role": "user", "content": PROMPT}],
+            "completion": [
+                {
+                    "role": "assistant",
+                    "content": json.dumps(json.loads(row["ground_truth"])["gt_parse"], ensure_ascii=False),
+                }
+            ],
         },
         remove_columns=["ground_truth"],
     )
@@ -202,7 +207,7 @@ def paired_diff(name: str, tuned_scored: list[dict], other_scored: list[dict]) -
 
 def main() -> None:
     p = load_params()
-    set_seed(int(p["seed"]))
+    set_seed(p["seed"])
     print("CUDA:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "none", flush=True)
 
     # AIR creates this run for the attempt. Pop it so the trainer's MLflow callback logs into the
@@ -216,7 +221,7 @@ def main() -> None:
     test_rows = load_dataset(p["dataset_name"], split="test")
     print(f"train={len(train_rows)} validation={len(val_rows)} test={len(test_rows)}", flush=True)
 
-    processor = load_processor(p["model_name"], int(p["min_pixels"]), int(p["max_pixels"]))
+    processor = load_processor(p["model_name"], p["min_pixels"], p["max_pixels"])
     print("image size bounds:", processor.image_processor.size, flush=True)
     # Training and the tuned evaluation use PROMPT. The schema prompt is used only by the base baseline.
     prompt_text = build_prompt(processor, PROMPT)
@@ -229,7 +234,7 @@ def main() -> None:
     def evaluate_row(name: str, model, prompt_text: str) -> list[dict]:
         """Generate, score, save the raw predictions, and log the artifact and summary for one table row."""
         texts = generate_texts(
-            model, processor, test_rows, prompt_text, int(p["generation_batch_size"]), int(p["max_new_tokens"])
+            model, processor, test_rows, prompt_text, p["generation_batch_size"], p["max_new_tokens"]
         )
         scored = score(texts, test_rows)
         predictions_path = os.path.join(output_dir, f"predictions_{name}.jsonl")
@@ -247,15 +252,15 @@ def main() -> None:
             {
                 "recipe_model": p["model_name"],
                 "recipe_dataset": p["dataset_name"],
-                "recipe_min_pixels": int(p["min_pixels"]),
-                "recipe_max_pixels": int(p["max_pixels"]),
-                "recipe_lora_r": int(p["lora_r"]),
-                "recipe_lora_alpha": int(p["lora_alpha"]),
+                "recipe_min_pixels": p["min_pixels"],
+                "recipe_max_pixels": p["max_pixels"],
+                "recipe_lora_r": p["lora_r"],
+                "recipe_lora_alpha": p["lora_alpha"],
                 "recipe_lora_target": "language_model attention+MLP",
                 "recipe_n_train": len(train_rows),
                 "recipe_n_validation": len(val_rows),
                 "recipe_n_test": len(test_rows),
-                "recipe_max_new_tokens": int(p["max_new_tokens"]),
+                "recipe_max_new_tokens": p["max_new_tokens"],
             }
         )
 
@@ -264,8 +269,7 @@ def main() -> None:
         schema_scored = evaluate_row("base_schema", model, schema_prompt_text)
 
         # SFTTrainer's vision collator expands the image placeholder in each prompt, masks the prompt
-        # tokens in the labels, pads the batch, and builds mm_token_type_ids, replacing a custom
-        # dataset and collator.
+        # tokens in the labels, pads the batch, and builds mm_token_type_ids.
         trainer = SFTTrainer(
             model=model,
             args=SFTConfig(
@@ -273,10 +277,10 @@ def main() -> None:
                 # The 1024 default would truncate the completion of receipts whose image fills the
                 # visual-token cap.
                 max_length=None,
-                num_train_epochs=float(p["epochs"]),
-                per_device_train_batch_size=int(p["per_device_batch_size"]),
-                per_device_eval_batch_size=int(p["per_device_eval_batch_size"]),
-                gradient_accumulation_steps=int(p["grad_accum"]),
+                num_train_epochs=p["epochs"],
+                per_device_train_batch_size=p["per_device_batch_size"],
+                per_device_eval_batch_size=p["per_device_eval_batch_size"],
+                gradient_accumulation_steps=p["grad_accum"],
                 # AIR passes small floats as strings such as "2e-4", so cast here.
                 learning_rate=float(p["learning_rate"]),
                 lr_scheduler_type="cosine",
@@ -289,14 +293,14 @@ def main() -> None:
                 eval_strategy="no",
                 report_to=["mlflow"],
                 dataloader_num_workers=2,
-                seed=int(p["seed"]),
+                seed=p["seed"],
             ),
-            train_dataset=sft_dataset(train_rows, prompt_text),
-            eval_dataset=sft_dataset(val_rows, prompt_text),
+            train_dataset=sft_dataset(train_rows),
+            eval_dataset=sft_dataset(val_rows),
             processing_class=processor,
             peft_config=LoraConfig(
-                r=int(p["lora_r"]),
-                lora_alpha=int(p["lora_alpha"]),
+                r=p["lora_r"],
+                lora_alpha=p["lora_alpha"],
                 lora_dropout=float(p["lora_dropout"]),
                 target_modules=LORA_TARGET_REGEX,
                 bias="none",
