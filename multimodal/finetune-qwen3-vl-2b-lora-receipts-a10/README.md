@@ -24,22 +24,21 @@ databricks air run -f workload.yaml --watch
 
 ## Results
 
-All rows use the same 100 test receipts, greedy decoding with at most 512 new tokens, and the same scorer. Field-level F1 is computed per receipt over the leaf (field path, value) pairs of the gold `gt_parse` object. Numeric values are compared as numbers, and list items are matched without regard to order. Standard errors cover test-receipt sampling only. The run used one training seed. Container time was 26 minutes 32 seconds.
+All rows use the same 100 test receipts, greedy decoding with at most 512 new tokens, and the same scorer. Field-level F1 is computed per receipt over the leaf (field path, value) pairs of the gold `gt_parse` object. Numeric values are compared as numbers, and list items are matched without regard to order. Standard errors cover test-receipt sampling only. Each run used one training seed. Four default runs gave tuned field F1 0.857–0.865 and exact match 0.40–0.42; the numbers below are from the latest run. Container time was 22 minutes 24 seconds.
 
 | Row | Prompt | Field F1 (SE) | Exact match (SE) | JSON parse rate | Validation loss |
 |---|---|---|---|---|---|
 | Base | Plain instruction | 0.000 (SE 0.000) | 0.00 (SE 0.000) | 0.97 | 1.034 |
 | Base + schema | Plain instruction plus the field paths from the train split | 0.245 (SE 0.010) | 0.00 (SE 0.000) | 1.00 | n/a |
-| Tuned (LoRA) | Plain instruction (the training prompt) | 0.861 (SE 0.018) | 0.42 (SE 0.050) | 1.00 | 0.034 |
+| Tuned (LoRA) | Plain instruction (the training prompt) | 0.865 (SE 0.016) | 0.40 (SE 0.049) | 1.00 | 0.034 |
 
-Paired differences, with SE computed from the per-receipt differences:
+Paired difference, with SE computed from the per-receipt differences:
 
 | Comparison | Field F1 difference (SE) | Exact match difference (SE) |
 |---|---|---|
-| Tuned − base | +0.861 (SE 0.018) | +0.42 (SE 0.050) |
-| Tuned − base + schema | +0.615 (SE 0.018) | +0.42 (SE 0.050) |
+| Tuned − base + schema | +0.620 (SE 0.017) | +0.40 (SE 0.049) |
 
-The plain base row scores 0 because none of its (path, value) pairs match the gold on any receipt. The base + schema row names the same fields the tuned model learns, so it is the fair baseline. Against that row, the tuned model's field F1 is 0.615 higher.
+The plain base row scores 0 because none of its (path, value) pairs match the gold on any receipt. The base + schema row names the same fields the tuned model learns, so it is the fair baseline. Against that row, the tuned model's field F1 is 0.620 higher.
 
 The run writes these files to `<output_root>/<MLFLOW_RUN_ID>/`:
 
