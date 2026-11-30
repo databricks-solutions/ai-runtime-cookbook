@@ -64,7 +64,7 @@ Results from the validated run (one A10, 57,638 documents, 648 test queries). St
 | System | Test nDCG@10 | Test Recall@100 |
 | --- | ---: | ---: |
 | Base embedder | 0.313 ± 0.013 | 0.646 ± 0.015 |
-| Fine-tuned embedder | 0.423 ± 0.014 | 0.745 ± 0.014 |
+| Fine-tuned embedder | 0.423 ± 0.014 | 0.748 ± 0.014 |
 
 Fine-tuning improves test nDCG@10 by about 11 points, about eleven times the paired standard error of the difference over the same test queries (0.010). Test Recall@100 improves by about 10 points, against a paired standard error of 0.012. The training set has 5,500 queries and 14,165 mined (query, positive, hard negative) triplets. The hard negatives are sampled from ranks 10 to 50 of the base embedder.
 
