@@ -24,21 +24,23 @@ databricks air run -f workload.yaml --watch
 
 ## Results
 
-All rows use the same 100 test receipts, greedy decoding with at most 512 new tokens, and the same scorer. Field-level F1 is computed per receipt over the leaf (field path, value) pairs of the gold `gt_parse` object. Numeric values are compared as numbers, and list items are matched without regard to order. Standard errors cover test-receipt sampling only. Each run used one training seed. Four default runs gave tuned field F1 0.857–0.865 and exact match 0.40–0.42; the numbers below are from the latest run. Container time was 22 minutes 24 seconds.
+All rows use the same 100 test receipts, greedy decoding with at most 512 new tokens, and the same scorer. Field-level F1 is computed per receipt over the leaf (field path, value) pairs of the gold `gt_parse` object. Numeric values are compared as numbers, and list items are matched without regard to order. Standard errors cover test-receipt sampling only. Each run used one training seed. Five default runs gave tuned field F1 0.857–0.865 and exact match 0.40–0.42; the numbers below are from the latest run. Container time was 22 minutes 25 seconds.
 
 | Row | Prompt | Field F1 (SE) | Exact match (SE) | JSON parse rate | Validation loss |
 |---|---|---|---|---|---|
-| Base | Plain instruction | 0.000 (SE 0.000) | 0.00 (SE 0.000) | 0.97 | 1.034 |
+| Base | Plain instruction | 0.000 (SE 0.000) | 0.00 (SE 0.000) | 0.97 | 1.026 |
 | Base + schema | Plain instruction plus the field paths from the train split | 0.245 (SE 0.010) | 0.00 (SE 0.000) | 1.00 | n/a |
-| Tuned (LoRA) | Plain instruction (the training prompt) | 0.865 (SE 0.016) | 0.40 (SE 0.049) | 1.00 | 0.034 |
+| Tuned (LoRA) | Plain instruction (the training prompt) | 0.860 (SE 0.017) | 0.40 (SE 0.049) | 1.00 | 0.034 |
+
+The base validation loss was 1.034 in the first four default runs and 1.026 in the fifth. The training completion now ends with the chat template's end-of-turn sequence instead of a hand-appended end marker, so its tokens differ.
 
 Paired difference, with SE computed from the per-receipt differences:
 
 | Comparison | Field F1 difference (SE) | Exact match difference (SE) |
 |---|---|---|
-| Tuned − base + schema | +0.620 (SE 0.017) | +0.40 (SE 0.049) |
+| Tuned − base + schema | +0.614 (SE 0.018) | +0.40 (SE 0.049) |
 
-The plain base row scores 0 because none of its (path, value) pairs match the gold on any receipt. The base + schema row names the same fields the tuned model learns, so it is the fair baseline. Against that row, the tuned model's field F1 is 0.620 higher.
+The plain base row scores 0 because none of its (path, value) pairs match the gold on any receipt. The base + schema row names the same fields the tuned model learns, so it is the fair baseline. Against that row, the tuned model's field F1 is 0.614 higher.
 
 The run writes these files to `<output_root>/<MLFLOW_RUN_ID>/`:
 
