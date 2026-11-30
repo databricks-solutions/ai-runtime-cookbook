@@ -20,14 +20,14 @@ databricks air run -f workload.yaml --watch
 
 ## Results
 
-Each configuration starts a fresh vLLM server, so its prefix cache starts empty. The run has no separate warm-up stream, so the first requests of each configuration are cold. Each configuration sends 800 requests with 16 in flight. Container time for the run was 10 minutes 6 seconds.
+Each configuration starts a fresh vLLM server, so its prefix cache starts empty. The run has no separate warm-up stream, so the first requests of each configuration are cold. Each configuration sends 800 requests with 16 in flight. Container time for the run was 10 minutes 4 seconds.
 
 Hit rates are the change in vLLM's counters over each stream. The CPU (external) hit rate is `vllm:external_prefix_cache_hits` over `vllm:external_prefix_cache_queries`, which is n/a for the GPU-only configuration because it has no KV connector.
 
 | Configuration | Output tok/s | Wall time (s) | TTFT median ms | TTFT mean ms | GPU prefix hit rate | CPU (external) hit rate |
 |---|---|---|---|---|---|---|
-| `prefix_off` | 443.5 | 115.4 | 544.8 | 665.3 | n/a | n/a |
-| `prefix_gpu` | 594.0 | 86.2 | 371.2 | 431.3 | 31.4% | n/a |
-| `prefix_cpu_offload` | 1183.1 | 43.3 | 150.2 | 204.9 | 31.5% | 90.5% |
+| `prefix_off` | 443.2 | 115.5 | 543.9 | 662.5 | n/a | n/a |
+| `prefix_gpu` | 593.0 | 86.3 | 356.4 | 433.7 | 31.3% | n/a |
+| `prefix_cpu_offload` | 1182.7 | 43.3 | 153.0 | 205.9 | 31.6% | 90.5% |
 
 The table is from one run. `vllm bench serve` reports each mean and median without a standard error.
