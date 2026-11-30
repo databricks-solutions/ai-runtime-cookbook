@@ -1,6 +1,6 @@
 # Multi-turn tool-use reinforcement learning with TRL's AsyncGRPOTrainer
 
-This recipe trains `Qwen/Qwen3-1.7B` with LoRA to answer SQL questions by calling tools over several turns. It runs 80 steps of GRPO (Group Relative Policy Optimization) with [TRL](https://github.com/huggingface/trl) 1.18.0's `AsyncGRPOTrainer` on `GPU_8xH100`. The validated run took about 48 minutes in the container.
+This recipe trains `Qwen/Qwen3-1.7B` with LoRA to answer SQL questions by calling tools over several turns. It runs 80 steps of GRPO (Group Relative Policy Optimization) with [TRL](https://github.com/huggingface/trl) 1.18.0's `AsyncGRPOTrainer` on `GPU_8xH100`. The validated run took 47 minutes 28 seconds in the container, including setup, model loading and evaluation.
 
 Each rollout gets a fresh in-memory SQLite database. The model explores it with a read-only `run_query` tool, then submits an answer with `submit_answer`. The first answer is final, and later tool calls return an error. The reward is 1 when the submitted query returns the same rows as the gold query.
 
@@ -33,7 +33,7 @@ databricks air run -f workload.yaml --watch
 
 ## Results
 
-The run writes `metrics.json` and the LoRA adapter (`adapter/`) to `<output_root>/<MLflow run ID>/`. A validation run on an 8×H100 node produced these results. It used model revision `70d244cc86ccca08cf5af4e1e306ecf908b1ad5e` and dataset revision `740ab236e64503fba51be1101df7a1be83bf455d`.
+The run writes `metrics.json` and the LoRA adapter (`adapter/`) to `<output_root>/<MLflow run ID>/`. Run 2 on an 8×H100 node produced the results below with the corrected evaluation harness.
 
 To load the trained adapter in a new process, run these lines:
 
@@ -50,14 +50,20 @@ model = PeftModel.from_pretrained(base, output_dir / "adapter")
 
 | Metric | Base model | After 80 GRPO steps |
 |---|---|---|
-| Held-out test success (3,224 questions) | 24.6% ± 0.8 | 67.8% ± 0.8 |
-| Submitted an answer | 45.0% ± 0.9 | 98.6% ± 0.2 |
-| Tool calls per question | 1.64 ± 0.01 | 2.16 ± 0.01 |
-| Tool calls that returned an error | 7.1% | 5.4% |
+| Held-out test success (3,224 questions) | 53.2% ± 0.9 | 68.7% ± 0.8 |
+| Submitted an answer | 88.1% ± 0.6 | 98.9% ± 0.2 |
+| Tool calls per question | 2.163 ± 0.016 | 2.110 ± 0.009 |
+| Tool calls that returned an error | 8.6% | 5.7% |
 
-Each success rate is a proportion over the 3,224 usable test questions. Its standard error is about 0.8 points. Treating the two evaluations as independent, the standard error of the difference is about 1.1 points. The 43.2-point gain is about 39 times that. The tool error rate pools all tool calls, so it has no standard error. The test split is used only for this report. No checkpoint is selected on it.
+Each ± is one standard error over the 3,224 usable test questions. Treating the two evaluations as independent, the standard error of the difference is about 1.2 percentage points. The 15.5-point gain is about 13 times that. The tool error rate pools all tool calls, so it has no standard error. The test split is used only for this report. No checkpoint is selected on it.
 
-Training reward rose from 0.59 (mean of steps 1 to 10) to 0.71 (steps 71 to 80). The fraction of groups where all 8 completions got the same reward rose from 0.82 to 0.88. Those groups carry no learning signal. Later steps learn from fewer groups. Entropy fell from 0.035 to 0.027. Generation was the bottleneck. Each step waited on average 28 seconds for rollouts, against about 2 seconds for the forward and backward pass.
+Evaluation now uses the same tool schemas, TRL-selected chat template and `parse_response` parser as training. Both disable thinking. The previous chat-completions harness omitted tool return schemas and used Qwen3's native template, which drops empty thinking blocks from historical assistant tool-call turns. In a diagnostic, the base model often ran a query and then answered in prose instead of calling `submit_answer`. Both parsers agreed on the generated tool calls. Rendering, rather than missed valid tool calls, was the observed mismatch.
+
+Run 1 with the previous harness reported 24.6% base success and 67.8% after training. Run 2 with the corrected harness reports 53.2% and 68.7%. The base score changed much more than the trained score. The previous 43.2-point gain overstated the training effect. The corrected gain is 15.5 points.
+
+In Run 2, training reward was 0.527 at step 1 and averaged 0.540 over steps 1 to 10, close to the 0.532 base evaluation. It averaged 0.715 over steps 71 to 80. Training averages all 8 sampled rollouts per question at temperature 1.0 on the train split, not the best of 8. Evaluation uses one greedy rollout per held-out test question. The two metrics need not be equal.
+
+The fraction of groups where all 8 completions got the same reward rose from 0.81 to 0.91 between those windows. Those groups carry no learning signal. Entropy fell from 0.034 to 0.029. Window summaries use the last value logged at each step. Generation was the bottleneck. Each step waited on average 28 seconds for rollouts, against about 2 seconds for the forward and backward pass.
 
 The run logs these metrics to the AIR MLflow run:
 
