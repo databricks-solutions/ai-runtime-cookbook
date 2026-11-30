@@ -25,9 +25,15 @@ import requests
 import yaml
 from datasets import Dataset, load_dataset
 from peft import LoraConfig
-from transformers.utils import get_json_schema
+from transformers import AutoTokenizer
 
 from trl import AsyncGRPOConfig, AsyncGRPOTrainer
+from trl.chat_template_utils import (
+    add_response_schema,
+    get_training_chat_template,
+    is_chat_template_prefix_preserving,
+    parse_response,
+)
 
 with open(os.environ["HYPERPARAMETERS_PATH"]) as f:
     P = yaml.safe_load(f)
@@ -89,8 +95,6 @@ class SQLEnv:
     """
 
     def reset(self, sql_context: str, sql: str, **kwargs) -> None:
-        if getattr(self, "_conn", None) is not None:
-            self._conn.close()
         self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         self._conn.executescript(sql_context)
         self.gold = normalize_rows(run_select(self._conn, sql))
@@ -173,51 +177,59 @@ def build_split(split, n_examples, seed):
     return Dataset.from_list(kept)
 
 
-def chat(model, messages, tools, temperature):
+def chat(model, messages, tools, temperature, tokenizer, chat_template):
+    # Render locally: the chat API drops tool return schemas and uses a different Qwen3 template.
+    prompt_ids = tokenizer.apply_chat_template(
+        messages,
+        tools=tools,
+        return_dict=False,
+        add_generation_prompt=True,
+        chat_template=chat_template,
+        enable_thinking=False,
+    )
     response = requests.post(
-        f"{VLLM_URL}/v1/chat/completions",
+        f"{VLLM_URL}/v1/completions",
         json={
             "model": model,
-            "messages": messages,
-            "tools": tools,
+            "prompt": prompt_ids,
             "temperature": temperature,
+            "top_p": 1.0,
+            "top_k": 0,
+            "repetition_penalty": 1.0,
             "max_tokens": P["max_completion_length"],
-            "chat_template_kwargs": {"enable_thinking": False},
+            "return_token_ids": True,
         },
         timeout=600,
     )
     response.raise_for_status()
-    return response.json()["choices"][0]["message"]
+    output_ids = response.json()["choices"][0]["token_ids"]
+    return parse_response(tokenizer, output_ids, prefix=prompt_ids, tools=tools)
 
 
-def run_episode(model, row, temperature):
+def run_episode(model, row, temperature, tokenizer, chat_template):
     env = SQLEnv()
     env.reset(sql_context=row["sql_context"], sql=row["sql"])
     tools = {tool.__name__: tool for tool in (env.run_query, env.submit_answer)}
-    schemas = [get_json_schema(tool) for tool in tools.values()]
     messages = list(row["prompt"])
     tool_calls = tool_errors = 0
     for _ in range(P["max_tool_calling_iterations"]):
-        message = chat(model, messages, schemas, temperature)
+        message = chat(model, messages, list(tools.values()), temperature, tokenizer, chat_template)
         calls = message.get("tool_calls") or []
-        assistant = {"role": "assistant", "content": message.get("content") or ""}
-        if calls:
-            assistant["tool_calls"] = calls
-        messages.append(assistant)
         if not calls:
             break
+        messages.append(message)
         for call in calls:
             function = call["function"]
             tool_calls += 1
             try:
-                # vLLM's Hermes parser always sends the arguments as a JSON string.
-                content = str(tools[function["name"]](**json.loads(function["arguments"])))
+                tool = tools.get(function["name"])
+                if tool is None:
+                    raise ValueError(f"unknown tool {function['name']}")
+                content = str(tool(**function.get("arguments", {})))
             except Exception as error:  # the same error text that TRL gives the model
                 content = str({"error": str(error)})
                 tool_errors += 1
-            messages.append(
-                {"role": "tool", "tool_call_id": call.get("id"), "name": function["name"], "content": content}
-            )
+            messages.append({"role": "tool", "name": function["name"], "content": content})
             # The episode ends at submit_answer, so later calls are not run or counted.
             if env.submitted:
                 break
@@ -231,14 +243,14 @@ def run_episode(model, row, temperature):
     }
 
 
-def evaluate(model, rows, label):
+def evaluate(model, rows, label, tokenizer, chat_template):
     """Greedy decoding over the held-out rows. Returns summary metrics keyed by label.
 
     The success, submit and tool-call metrics also get a `<name>_se` companion: the standard error over the
     sampled questions. The tool error rate is pooled over all tool calls and has no standard error.
     """
     with ThreadPoolExecutor(max_workers=32) as pool:
-        episodes = list(pool.map(lambda row: run_episode(model, row, 0.0), rows))
+        episodes = list(pool.map(lambda row: run_episode(model, row, 0.0, tokenizer, chat_template), rows))
     summary = {}
     for name, values in {
         "success": [e["success"] for e in episodes],
@@ -254,7 +266,7 @@ def evaluate(model, rows, label):
 
 
 def log_eval_metrics(run_id, result, step):
-    """Log one evaluation's metrics to the AIR run. A logging failure fails the workload."""
+    """Log one evaluation's metrics to the AIR run."""
     client = mlflow.MlflowClient()
     for key, value in result.items():
         client.log_metric(run_id, key, float(value), step=step)
@@ -269,10 +281,15 @@ def main():
 
     train_ds = build_split("train", P["train_samples"], seed=0)
     eval_ds = build_split("test", None, seed=0)
+    tokenizer = add_response_schema(AutoTokenizer.from_pretrained(model_name))
+    # Match AsyncGRPOTrainer's template selection for multi-turn tools, including historical assistant turns.
+    chat_template = None
+    if not is_chat_template_prefix_preserving(tokenizer):
+        chat_template = get_training_chat_template(tokenizer)
 
     # Baseline: the base model through the same multi-turn tool loop, on the held-out rows.
     # Logged before training: the run exists but the trainer's MLflow callback has not resumed it yet.
-    base = evaluate(model_name, eval_ds, "eval")
+    base = evaluate(model_name, eval_ds, "eval", tokenizer, chat_template)
     log_eval_metrics(run_id, base, step=0)
 
     trainer = AsyncGRPOTrainer(
@@ -291,15 +308,13 @@ def main():
             temperature=1.0,
             bf16=True,
             logging_steps=1,
-            save_strategy="steps",
-            save_steps=P["save_steps"],
-            save_total_limit=1,
-            # Logs the reward and rollout curves to the AIR run (MLFLOW_RUN_ID). The callback ends
-            # the run when training finishes, so the final metrics below reopen it by ID.
+            save_strategy="no",
+            # Logs the reward and rollout curves to the AIR run (MLFLOW_RUN_ID).
             report_to="mlflow",
             seed=0,
         ),
         train_dataset=train_ds,
+        processing_class=tokenizer,
         environment_factory=SQLEnv,
         peft_config=LoraConfig(
             r=P["lora_r"],
@@ -320,7 +335,7 @@ def main():
         json={"lora_name": ADAPTER_NAME, "lora_path": str(adapter_dir)},
         timeout=600,
     ).raise_for_status()
-    after = evaluate(ADAPTER_NAME, eval_ds, "eval")
+    after = evaluate(ADAPTER_NAME, eval_ds, "eval", tokenizer, chat_template)
     final_step = trainer.state.global_step
 
     metrics = {
@@ -333,10 +348,8 @@ def main():
     }
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
 
-    # The MLflow callback ended the AIR run when training finished; reopen it by ID for the final metrics.
-    with mlflow.start_run(run_id=run_id):
-        log_eval_metrics(run_id, after, step=final_step)
-        mlflow.log_artifact(str(out / "metrics.json"))
+    log_eval_metrics(run_id, after, step=final_step)
+    mlflow.MlflowClient().log_artifact(run_id, str(out / "metrics.json"))
     print(f"[done] wrote {out / 'metrics.json'}", flush=True)
 
 
