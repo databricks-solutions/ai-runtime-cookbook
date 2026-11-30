@@ -27,6 +27,11 @@ command: |
   unset HF_HUB_ENABLE_HF_TRANSFER
   python "$CODE_SOURCE_PATH/finetune_retrieval.py"
 
+env_variables:
+  # The trainer's MLflow callback would log the trainer's arguments as params. 0 skips them, so the
+  # parameters the recipe logs at the end are the ones recorded.
+  MLFLOW_MAX_LOG_PARAMS: "0"
+
 max_retries: 0
 # Counts from submission, so it includes queueing and setup in addition to time in the container.
 timeout_minutes: 90
@@ -52,4 +57,4 @@ parameters:
   negative_range_min: 10
   negative_range_max: 50
   # Requires access to this existing volume; replace it with another writable volume if needed.
-  output_root: /Volumes/main/default/air_examples/finetune-embedding-reranker-sentence-transformers
+  output_root: /Volumes/main/default/air_examples/finetune-embedding-sentence-transformers

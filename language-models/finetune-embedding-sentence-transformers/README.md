@@ -11,7 +11,7 @@ The recipe uses only public models and datasets, so it does not need a Hugging F
 - EmbeddingGemma 2's model card lists Apache 2.0. Its license link points to Google's Gemma 4 license terms, so read those terms before you reuse the model.
 - The BEIR FiQA dataset and its relevance labels are CC BY-SA 4.0. This license requires attribution and share-alike terms. It is not a permissive license.
 
-The run writes to `/Volumes/main/default/air_examples/finetune-embedding-reranker-sentence-transformers`. That volume must exist and be writable. To write to another volume, override `output_root`:
+The run writes to `/Volumes/main/default/air_examples/finetune-embedding-sentence-transformers`. That volume must exist and be writable. To write to another volume, override `output_root`:
 
 ```bash
 databricks air run -f workload.yaml --override parameters.output_root=/Volumes/<catalog>/<schema>/<volume>/<dir> --watch
@@ -37,7 +37,7 @@ Each run saves its files in `<output_root>/<MLFLOW_RUN_ID>/`:
 | `metrics.json` | Dataset counts, stage timings, and dev and test metrics with standard errors for each system. It also includes the paired standard error of the fine-tuning comparison. |
 | `parameters.json` | The settings used for the run. |
 
-To load the saved embedder in a new process, run these lines:
+To load the saved embedder in a new process and encode one query and one document, run these lines:
 
 ```python
 from pathlib import Path
@@ -50,6 +50,13 @@ embedder = SentenceTransformer(
     config_kwargs={"vision_config": None, "audio_config": None},
 )
 embedder.max_seq_length = 256  # the length the recipe trains and evaluates with
+
+question = "How do I hedge against inflation?"
+document_title = "Inflation-linked bonds"
+document_text = "Treasury Inflation-Protected Securities adjust their principal with inflation."
+# The prompts the embedder was fine-tuned with. Documents use "title: none" when they have no title.
+query_embedding = embedder.encode("task: search result | query: " + question)
+document_embedding = embedder.encode("title: " + document_title + " | text: " + document_text)
 ```
 
 Results from the validated run (one A10, 57,638 documents, 648 test queries). Standard errors are over test queries:
@@ -63,4 +70,4 @@ Fine-tuning improves test nDCG@10 by about 11 points, about eleven times the pai
 
 The model and dataset revisions used were `google/embeddinggemma-2` at `f9972ac22e696a105c482202646979e33e4b5a1e`, `BeIR/fiqa` at `979c07a7cb5ccc6ca009792241fa1250b98055dd`, and `BeIR/fiqa-qrels` at `252958f2d646e22cab6d0c72dd3f0d5de6d0655a`. Recording these revisions is optional provenance and is not needed to run the recipe.
 
-The AIR MLflow run stores the parameters, the metrics, and the two JSON files under `results/`. Test metrics are named `test_<system>_ndcg_at_10` and `test_<system>_recall_at_100`, with matching `_se` keys for the standard errors. The paired standard errors of the fine-tuning difference are `test_fine_tuned_minus_base_*_se`.
+The AIR MLflow run stores the parameters, the metrics, and the two JSON files under `results/`. `metrics.json` and the MLflow run use the same metric names: test metrics are named `test_<system>_ndcg_at_10` and `test_<system>_recall_at_100`, with matching `_se` keys for the standard errors. The paired standard errors of the fine-tuning difference are `test_fine_tuned_minus_base_*_se`.

@@ -4,7 +4,6 @@
 import csv
 import json
 import os
-import random
 import tempfile
 import time
 from pathlib import Path
@@ -12,6 +11,7 @@ from pathlib import Path
 import mlflow
 import numpy as np
 import torch
+import transformers
 import yaml
 from datasets import Dataset, load_dataset
 from huggingface_hub import hf_hub_download
@@ -36,7 +36,7 @@ SPLITS = ("train", "dev", "test")
 
 
 def load_qrels(repo_name, split):
-    """Returns {query_id: set(corpus_id)}. The pinned qrels list only relevant pairs."""
+    """Returns {query_id: set(corpus_id)}. BeIR/fiqa-qrels lists only relevant pairs, so every row counts as relevant."""
     path = hf_hub_download(repo_name, f"{split}.tsv", repo_type="dataset")
     qrels = {}
     with open(path, newline="") as handle:
@@ -117,12 +117,18 @@ def load_embedder(path, dtype, max_seq_length):
     return model
 
 
-def log_to_mlflow(params, metrics, artifact_paths):
-    """Logs to the AIR run that main() opened."""
-    mlflow.log_params(params)
-    mlflow.log_metrics(metrics)
-    for path in artifact_paths:
-        mlflow.log_artifact(str(path), artifact_path="results")
+def evaluate_embedder(model, corpus_texts, corpus_ids, query_texts, query_ids, qrels, batch_size):
+    """Encodes the corpus once, then scores the dev and test splits with one embedder.
+
+    Returns each split's summary metrics and the per-query test values for the paired
+    comparison between systems.
+    """
+    corpus_emb = encode(model, corpus_texts, batch_size)
+    dev, _ = score_model(model, corpus_emb, corpus_ids, query_texts["dev"], query_ids["dev"], qrels["dev"], batch_size)
+    test, test_values = score_model(
+        model, corpus_emb, corpus_ids, query_texts["test"], query_ids["test"], qrels["test"], batch_size
+    )
+    return dev, test, test_values
 
 
 def main():
@@ -133,18 +139,10 @@ def main():
     # end it. Popping the variable keeps the callback from starting a second run.
     run_id = os.environ.pop("MLFLOW_RUN_ID")
     mlflow.start_run(run_id=run_id)
-    # The callback would log the trainer's arguments as params. MLFLOW_MAX_LOG_PARAMS=0 skips them, so the
-    # parameters the recipe logs at the end are the ones recorded.
-    os.environ["MLFLOW_MAX_LOG_PARAMS"] = "0"
 
     # AIR passes values such as 2e-5 as strings, so the learning rate is cast explicitly.
     embedder_lr = float(p["embedder_learning_rate"])
-    if not torch.cuda.is_available():
-        raise RuntimeError("This recipe requires a CUDA GPU")
-
-    random.seed(p["seed"])
-    np.random.seed(p["seed"])
-    torch.manual_seed(p["seed"])
+    transformers.set_seed(p["seed"])
     started = time.perf_counter()
     timings = {}
 
@@ -157,17 +155,20 @@ def main():
         for title, text in zip(corpus["title"], corpus["text"])
     ]
     doc_index = {doc_id: i for i, doc_id in enumerate(corpus["_id"])}
-    query_text = dict(zip(queries["_id"], queries["text"]))
+    # The model-card query prompt is applied once here; every consumer uses the prompted text.
+    query_text = {
+        query_id: QUERY_TEMPLATE.format(text=text.strip())
+        for query_id, text in zip(queries["_id"], queries["text"])
+    }
     qrels = {split: load_qrels(p["qrels_dataset_name"], split) for split in SPLITS}
 
     train_ids = sorted(qrels["train"])
-    dev_ids = sorted(qrels["dev"])
-    test_ids = sorted(qrels["test"])
-    dev_queries = [QUERY_TEMPLATE.format(text=query_text[q].strip()) for q in dev_ids]
-    test_queries = [QUERY_TEMPLATE.format(text=query_text[q].strip()) for q in test_ids]
+    # Dev and test queries in a fixed order, so both systems are scored on the same lists.
+    query_ids = {"dev": sorted(qrels["dev"]), "test": sorted(qrels["test"])}
+    query_texts = {split: [query_text[q] for q in ids] for split, ids in query_ids.items()}
     print(
         f"Corpus: {len(embedder_docs)} documents. Queries: train {len(train_ids)}, "
-        f"dev {len(dev_ids)}, test {len(test_ids)}.",
+        f"dev {len(query_ids['dev'])}, test {len(query_ids['test'])}.",
         flush=True,
     )
 
@@ -175,20 +176,18 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="finetune_"))
 
-    # Stage 1: baseline retrieval with the pretrained embedder. The corpus is encoded once and reused for dev and test.
+    # Stage 1: baseline retrieval with the pretrained embedder.
     stage_start = time.perf_counter()
     base = load_embedder(p["embedder_model"], torch.bfloat16, p["max_seq_length"])
-    base_corpus = encode(base, embedder_docs, p["embed_batch_size"])
-    base_dev, _ = score_model(base, base_corpus, corpus_ids, dev_queries, dev_ids, qrels["dev"], p["embed_batch_size"])
-    base_test, base_test_queries = score_model(
-        base, base_corpus, corpus_ids, test_queries, test_ids, qrels["test"], p["embed_batch_size"]
+    base_dev, base_test, base_test_values = evaluate_embedder(
+        base, embedder_docs, corpus_ids, query_texts, query_ids, qrels, p["embed_batch_size"]
     )
     print(f"Base embedder dev: {base_dev}\nBase embedder test: {base_test}", flush=True)
 
     # Stage 2: mine hard negatives for training queries with the pretrained embedder.
     train_pairs = [(q, doc) for q in train_ids for doc in sorted(qrels["train"][q])]
     mining_dataset = Dataset.from_dict({
-        "anchor": [QUERY_TEMPLATE.format(text=query_text[q].strip()) for q, _ in train_pairs],
+        "anchor": [query_text[q] for q, _ in train_pairs],
         "positive": [embedder_docs[doc_index[doc]] for _, doc in train_pairs],
     })
     triplets = mine_hard_negatives(
@@ -239,55 +238,47 @@ def main():
     # Reload the saved model so the evaluated weights are the ones written to the volume.
     stage_start = time.perf_counter()
     tuned = load_embedder(str(embedder_dir), torch.bfloat16, p["max_seq_length"])
-    tuned_corpus = encode(tuned, embedder_docs, p["embed_batch_size"])
-    tuned_dev, _ = score_model(tuned, tuned_corpus, corpus_ids, dev_queries, dev_ids, qrels["dev"], p["embed_batch_size"])
-    tuned_test, tuned_test_queries = score_model(
-        tuned, tuned_corpus, corpus_ids, test_queries, test_ids, qrels["test"], p["embed_batch_size"]
+    tuned_dev, tuned_test, tuned_test_values = evaluate_embedder(
+        tuned, embedder_docs, corpus_ids, query_texts, query_ids, qrels, p["embed_batch_size"]
     )
     print(f"Fine-tuned embedder dev: {tuned_dev}\nFine-tuned embedder test: {tuned_test}", flush=True)
     timings["tuned_embedder_eval_seconds"] = time.perf_counter() - stage_start
 
     results = {
-        "test": {"base_embedder": base_test, "fine_tuned_embedder": tuned_test},
         "dev": {"base_embedder": base_dev, "fine_tuned_embedder": tuned_dev},
-    }
-    # Both models score the same test queries, so the paired standard error of the
-    # per-query difference is the right uncertainty for the improvement claim.
-    results["paired_standard_errors"] = {
-        "fine_tuned_minus_base": {
-            f"ndcg_at_{NDCG_K}_se": paired_standard_error(
-                tuned_test_queries[f"ndcg_at_{NDCG_K}"], base_test_queries[f"ndcg_at_{NDCG_K}"]
-            ),
-            f"recall_at_{RECALL_K}_se": paired_standard_error(
-                tuned_test_queries[f"recall_at_{RECALL_K}"], base_test_queries[f"recall_at_{RECALL_K}"]
-            ),
-        },
+        "test": {"base_embedder": base_test, "fine_tuned_embedder": tuned_test},
     }
     counts = {
         "corpus_documents": len(embedder_docs),
         "train_queries": len(train_ids),
-        "dev_queries": len(dev_ids),
-        "test_queries": len(test_ids),
+        "dev_queries": len(query_ids["dev"]),
+        "test_queries": len(query_ids["test"]),
         "mined_triplets": len(triplets),
     }
-    metrics = {**counts, **timings, "total_seconds": time.perf_counter() - started, "results": results}
+    # MLflow metric names cannot contain "@", so the keys that metrics.json and MLflow share use "at".
+    metrics = {
+        f"{split}_{system}_{key}": value
+        for split, systems in results.items()
+        for system, scores in systems.items()
+        for key, value in scores.items()
+    }
+    # Both models score the same test queries, so the paired standard error of the per-query
+    # difference is the right uncertainty for the improvement claim.
+    for metric in (f"ndcg_at_{NDCG_K}", f"recall_at_{RECALL_K}"):
+        metrics[f"test_fine_tuned_minus_base_{metric}_se"] = paired_standard_error(
+            tuned_test_values[metric], base_test_values[metric]
+        )
+    metrics.update(counts)
+    metrics.update(timings)
+    metrics["total_seconds"] = time.perf_counter() - started
     (output_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
     parameters = {**p, "embedder_learning_rate": embedder_lr}
     (output_dir / "parameters.json").write_text(json.dumps(parameters, indent=2) + "\n")
 
-    # MLflow metric names cannot contain "@", so the metric keys use "at".
-    flat_metrics = {}
-    for split in ("dev", "test"):
-        for system, scores in results[split].items():
-            for key, value in scores.items():
-                flat_metrics[f"{split}_{system}_{key}"] = value
-    for comparison, se_scores in results["paired_standard_errors"].items():
-        for key, value in se_scores.items():
-            flat_metrics[f"test_{comparison}_{key}"] = value
-    flat_metrics.update(timings)
-    flat_metrics.update({"total_seconds": metrics["total_seconds"], **counts})
-    log_params = {key: (json.dumps(value) if isinstance(value, list) else str(value)) for key, value in parameters.items()}
-    log_to_mlflow(log_params, flat_metrics, [output_dir / "metrics.json", output_dir / "parameters.json"])
+    mlflow.log_params(parameters)
+    mlflow.log_metrics(metrics)
+    for path in (output_dir / "metrics.json", output_dir / "parameters.json"):
+        mlflow.log_artifact(str(path), artifact_path="results")
     mlflow.end_run()
 
     print(json.dumps(results, indent=2), flush=True)
