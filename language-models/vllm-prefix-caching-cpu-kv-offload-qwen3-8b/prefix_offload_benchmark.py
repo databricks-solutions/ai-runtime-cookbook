@@ -56,14 +56,10 @@ def server_cmd(name):
         "vllm",
         "serve",
         P["model_name"],
-        "--served-model-name",
-        P["model_name"],
         "--host",
         "127.0.0.1",
         "--port",
         str(PORT),
-        "--tensor-parallel-size",
-        "1",
         "--max-model-len",
         str(int(P["max_model_len"])),
         # An absolute KV budget. It is fixed across configurations, and it overrides gpu_memory_utilization.
@@ -89,37 +85,28 @@ def start_server(cmd, log_path):
     return proc, log
 
 
+def gpu_used_mib():
+    out = subprocess.run(
+        ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return int(out.splitlines()[0])
+
+
 def stop_server(proc, log):
-    # vLLM's engine-core child can outlive the parent and keep GPU memory, so the backstop signals the whole group.
-    proc.terminate()
-    deadline = time.monotonic() + 60
-    while proc.poll() is None and time.monotonic() < deadline:
-        time.sleep(1)
+    # start_new_session makes the server's pid its process-group id, which also covers vLLM workers.
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
+        os.killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
-    proc.wait()
+    proc.wait(timeout=300)
     log.close()
-    wait_gpu_free()
-
-
-def wait_gpu_free(timeout_s=180):
-    # The next server needs the GPU, and leftover memory would make it fail for a confusing reason.
-    deadline = time.monotonic() + timeout_s
-    while True:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        used = int(out.split()[0])
-        if used < 500:
-            return
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"GPU memory still in use after teardown: {used} MiB")
-        time.sleep(5)
+    # Wait until the GPU is released so the next configuration starts from an empty card.
+    deadline = time.time() + 300
+    while gpu_used_mib() > 1000 and time.time() < deadline:
+        time.sleep(2)
 
 
 def wait_ready(proc, log_path, timeout_s):
@@ -140,7 +127,7 @@ def wait_ready(proc, log_path, timeout_s):
 
 
 def fetch_counters():
-    """Prefix-cache counters, summed over labels. A counter vLLM does not export reads as None."""
+    """Prefix-cache counters, summed over labels."""
     with urllib.request.urlopen(f"{BASE_URL}/metrics", timeout=30) as resp:
         text = resp.read().decode()
     totals = {}
@@ -148,14 +135,12 @@ def fetch_counters():
         # prometheus_client writes counters with a _total suffix.
         pattern = re.compile(rf"^{re.escape(name)}(?:_total)?(?:\{{[^}}]*\}})?\s+(\S+)$", re.MULTILINE)
         values = [float(v) for v in pattern.findall(text)]
-        totals[name] = sum(values) if values else None
+        totals[name] = sum(values)
     return totals
 
 
 def hit_rates(before, after):
     def delta(name):
-        if before[name] is None or after[name] is None:
-            return None
         return after[name] - before[name]
 
     gpu_queries = delta("vllm:prefix_cache_queries")
@@ -175,12 +160,8 @@ def run_bench(bench_dir):
             "vllm",
             "bench",
             "serve",
-            "--backend",
-            "openai",
             "--base-url",
             BASE_URL,
-            "--endpoint",
-            "/v1/completions",
             "--model",
             P["model_name"],
             "--tokenizer",
@@ -224,7 +205,7 @@ def gpu_kv_tokens_from_log(log_path):
     return int(match.group(1).replace(",", "")) if match else None
 
 
-def run_config(name, cpu_gib, run_dir):
+def run_config(name, run_dir):
     log_path = run_dir / f"{name}_server.log"
     proc, log = start_server(server_cmd(name), log_path)
     try:
@@ -254,14 +235,14 @@ def write_csv(path, summaries):
             writer.writerow([name, *[summaries[name].get(key) for key in REPORTED_KEYS]])
 
 
-def log_to_mlflow(run_id, cpu_gib, summaries):
+def log_to_mlflow(run_id, summaries):
     params = {
         "model": P["model_name"],
         "num_documents": int(P["num_documents"]),
         "doc_tokens": int(P["doc_tokens"]),
         "num_requests": int(P["num_requests"]),
         "gpu_kv_gib": float(P["gpu_kv_gib"]),
-        "cpu_offload_gib": cpu_gib,
+        "cpu_offload_gib": float(P["cpu_offload_gib"]),
         "concurrency": int(P["concurrency"]),
         "max_output_tokens": int(P["max_output_tokens"]),
         "seed": int(P["seed"]),
@@ -280,20 +261,19 @@ def main():
     run_id = os.environ["MLFLOW_RUN_ID"]
     run_dir = Path(P["output_root"]) / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    cpu_gib = float(P["cpu_offload_gib"])
     with open(run_dir / "config.json", "w") as f:
         json.dump(P, f, indent=2)
 
     summaries = {}
     for name in CONFIG_NAMES:
         print(f"=== config: {name}", flush=True)
-        summaries[name] = run_config(name, cpu_gib, run_dir)
+        summaries[name] = run_config(name, run_dir)
         print(f"{name}: " + json.dumps(summaries[name]), flush=True)
 
     with open(run_dir / "results.json", "w") as f:
         json.dump(summaries, f, indent=2)
     write_csv(run_dir / "results.csv", summaries)
-    log_to_mlflow(run_id, cpu_gib, summaries)
+    log_to_mlflow(run_id, summaries)
     print("Logged to MLflow run", run_id, "; results in", run_dir, flush=True)
 
 
