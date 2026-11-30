@@ -11,6 +11,7 @@ environment:
     - torch==2.14.1
     - torchvision==0.29.2
     - transformers==5.22.2
+    - trl==1.17.1
     - peft==0.21.2
     - accelerate==1.15.0
     - pillow==11.3.0
@@ -50,7 +51,7 @@ parameters:
   grad_accum: 4                 # effective batch 8
   learning_rate: 0.0002
   max_new_tokens: 512           # generation cap per receipt
-  eval_batch_size: 16           # generation batch size
+  generation_batch_size: 16     # batch size for the three evaluation rows
   per_device_eval_batch_size: 4  # validation-loss batch size
   seed: 42
   # Requires access to this existing volume; replace it with another writable volume if needed.
