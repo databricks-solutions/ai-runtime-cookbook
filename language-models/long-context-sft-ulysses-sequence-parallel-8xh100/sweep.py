@@ -3,8 +3,8 @@
 
 Each point runs train_sp.py in its own `accelerate launch`, so an out-of-memory crash
 or a hang affects only that point. Results go to the AIR MLflow run and to a CSV and
-JSON table under output_root. The sweep exits non-zero unless every point is ok or an SP=1 point
-ran out of memory, which is the expected baseline at the longest lengths.
+JSON table under output_root. The sweep exits non-zero if any point fails, except an
+SP=1 point that runs out of memory.
 """
 
 import csv

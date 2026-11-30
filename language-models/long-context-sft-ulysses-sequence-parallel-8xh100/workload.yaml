@@ -40,7 +40,7 @@ parameters:
   # SP=8 runs all 8 GPUs on one sequence. SP=1 runs one sequence per GPU (data parallel).
   sp8_seq_lens: "16384,65536,131072"
   sp1_seq_lens: "16384,32768,65536"
-  # Optimizer steps per point that are timed, after one untimed warm-up step.
+  # Timed optimizer steps per point, after two warm-up steps excluded from timing.
   steps: 3
   learning_rate: 0.00001
   # One point is killed and recorded as "timeout" if it runs longer than this.

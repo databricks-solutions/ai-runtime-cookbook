@@ -36,7 +36,7 @@ def parse_args():
     ap.add_argument("--sp-size", type=int, required=True)
     ap.add_argument("--seq-len", type=int, required=True)
     ap.add_argument("--steps", type=int, required=True)
-    ap.add_argument("--warmup-steps", type=int, default=1)
+    ap.add_argument("--warmup-steps", type=int, default=2)
     ap.add_argument("--learning-rate", type=float, required=True)
     ap.add_argument("--result-json", required=True)
     return ap.parse_args()
