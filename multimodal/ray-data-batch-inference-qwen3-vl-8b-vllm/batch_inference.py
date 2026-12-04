@@ -198,11 +198,19 @@ def log_to_mlflow(params, metrics, tables):
 def main():
     prepare_output_directory(OUTPUT_PATH, RUN_OUTPUT_PATH)
     ray.init(address="auto")
+    # Fail fast: the snapshot downloaded below is on this node's disk, so other nodes can't load it.
+    gpu_nodes = [node for node in ray.nodes() if node["Alive"] and node["Resources"].get("GPU", 0) > 0]
+    if len(gpu_nodes) > 1:
+        raise RuntimeError(
+            f"Ray has {len(gpu_nodes)} GPU nodes, but this recipe is single-node because the model "
+            "snapshot is on the driver's local disk. Keep compute.num_accelerators at one node's "
+            "GPU count (8 for GPU_8xH100)."
+        )
     # Derive replicas from the live cluster's GPU count.
     total_gpus = int(ray.cluster_resources().get("GPU", 0))
     print(
-        f"Ray cluster ready: {total_gpus} GPU(s); starting {total_gpus} vLLM replicas "
-        "with one GPU each (tensor_parallel_size=1)",
+        f"Ray cluster ready: {total_gpus} GPU(s) on {len(gpu_nodes)} node(s); starting {total_gpus} "
+        "vLLM replicas with one GPU each (tensor_parallel_size=1)",
         flush=True,
     )
 
@@ -249,7 +257,7 @@ def main():
     num_rows = len(results)
     metrics = {
         "images": num_rows,
-        # Includes model download and engine startup.
+        # Includes engine startup; excludes model download.
         "wall_time_s": round(elapsed, 1),
         "json_parse_rate": round(results["parsed"].mean(), 4),
         "species_accuracy": round(results["species_correct"].mean(), 4),
