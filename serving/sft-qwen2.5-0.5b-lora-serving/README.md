@@ -43,11 +43,13 @@ databricks air run -f workload.yaml --watch --profile <PROFILE>
 
 The final `TRAINING_RESULT` line contains `mlflow_run_id`, which the next stage needs, and the merged-model path. The weights are saved at `<output_root>/<MLFLOW_RUN_ID>/merged`.
 
-The MLflow run ID is a 32-character hexadecimal string. It is not the numeric job run ID that `air run` prints. If you submitted without `--watch`, print the line from the job run's logs:
+The MLflow run ID is a 32-character hexadecimal string. It is not the numeric job run ID that `air run` prints. If you submitted without `--watch`, follow the job run's logs until training completes:
 
 ```bash
-databricks air logs <JOB_RUN_ID> --profile <PROFILE> | grep TRAINING_RESULT
+databricks air logs <JOB_RUN_ID> --profile <PROFILE> --follow | grep TRAINING_RESULT
 ```
+
+On Databricks CLI versions before 1.27.0, omit `--follow` to use the default streaming behavior.
 
 ### 2. Register the model
 
