@@ -22,6 +22,7 @@ import os
 os.environ.setdefault("HF_HOME", "/tmp/hf_home")
 os.environ.setdefault("HF_DATASETS_CACHE", "/tmp/hf_home/datasets")
 
+import mlflow
 import numpy as np
 import yaml
 from datasets import load_dataset
@@ -34,6 +35,7 @@ from transformers import (
     Trainer,
     TrainingArguments,
 )
+from transformers.integrations import MLflowCallback
 
 
 def load_params() -> dict:
@@ -67,9 +69,10 @@ def main():
     max_steps = int(p.get("max_steps", -1))
 
     # Per-attempt output dir keyed by the AIR MLflow run, so reruns and retries
-    # don't overwrite a previous run's adapter.
-    run_id = os.environ.get("MLFLOW_RUN_ID")
-    output_dir = f"{output_root}/{run_id}" if run_id else output_root
+    # don't overwrite a previous run's adapter. Read before training: MLflow
+    # clears MLFLOW_RUN_ID when the trainer ends the run.
+    run_id = os.environ["MLFLOW_RUN_ID"]
+    output_dir = f"{output_root}/{run_id}"
 
     # --- Data (public IMDB) ---
     tokenizer = AutoTokenizer.from_pretrained(model_name)
@@ -137,13 +140,14 @@ def main():
         compute_metrics=compute_metrics,
     )
 
-    # report_to="mlflow" lets Trainer's MLflowCallback manage the run. AIR sets
-    # MLFLOW_RUN_ID in the environment, which the callback resumes, so metrics log
-    # into the run AIR injected rather than a new one. We must NOT open the run
-    # ourselves here — a manual mlflow.start_run() leaves a run active and the
-    # callback's own start_run() then raises "Run ... is already active".
+    # report_to="mlflow" lets Trainer's MLflowCallback log training curves into the
+    # run AIR injected. The callback ends that run when training finishes, so the
+    # callback is removed and the run is reopened by ID for the final evaluation.
     trainer.train()
+    trainer.remove_callback(MLflowCallback)
     eval_metrics = trainer.evaluate()
+    with mlflow.start_run(run_id=run_id):
+        mlflow.log_metrics(eval_metrics)
     print(f"\nEval accuracy: {eval_metrics['eval_accuracy']:.4f}  |  f1: {eval_metrics['eval_f1']:.4f}", flush=True)
 
     # Save the LoRA adapter (+ the classifier head via modules_to_save) and tokenizer.

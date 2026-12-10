@@ -57,16 +57,16 @@ cd getting-started/air-cli
 databricks air run -f workload.yaml --watch
 ```
 
-`--watch` streams logs until the run completes. To submit in the background, omit `--watch`, save the job run ID printed by `air run`, and use it to inspect the run or print the available logs:
+`--watch` streams logs until the run completes. To submit in the background, omit `--watch`, save the job run ID printed by `air run`, and use it to inspect the run or follow its logs:
 
 ```bash
 databricks air run -f workload.yaml
 RUN_ID="<job-run-id>"
 databricks air get "$RUN_ID"
-databricks air logs "$RUN_ID"
+databricks air logs "$RUN_ID" --follow
 ```
 
-These commands use the selected profile. If you submitted with `--profile`, include the same flag on both monitoring commands. In Databricks CLI version 1.27.0 and above, `air logs` prints the available logs and exits. Add `--follow` to stream logs until an active run completes. In versions 1.26.0 or earlier, omit `--follow` because `air logs` follows an active run by default. Both monitoring commands also work after a watched command exits.
+These commands use the selected profile. If you submitted with `--profile`, include the same flag on both monitoring commands. `air logs` prints the logs available now and exits; `--follow` keeps streaming an active run until it completes. Databricks CLI versions before 1.27.0 stream an active run by default and don't accept `--follow`. Both monitoring commands also work after a watched command exits.
 
 ## Contribute
 

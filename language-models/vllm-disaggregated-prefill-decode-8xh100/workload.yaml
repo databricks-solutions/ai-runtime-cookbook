@@ -1,0 +1,64 @@
+# Disaggregated prefill/decode vs. colocated vLLM on one 8x H100 node, same GPUs and same request stream.
+# Run from this directory: databricks air run -f workload.yaml --watch
+
+experiment_name: vllm-disaggregated-prefill-decode-8xh100
+
+environment:
+  version: "6"
+  dependencies:
+    - vllm==0.34.0
+    - torch==2.14.0
+    - nvidia-ml-py==13.615.71
+    - nixl==1.5.2
+    - huggingface_hub==2.4.0
+    - mlflow-skinny==3.8.1
+
+compute:
+  num_accelerators: 8
+  accelerator_type: GPU_8xH100
+
+code_source:
+  root_path: .
+
+env_variables:
+  # Chunked Hub downloads of the model weights.
+  HF_XET_HIGH_PERFORMANCE: "1"
+  # FlashInfer sampler JIT needs CUDA headers outside the default include path, so use vLLM's PyTorch sampler.
+  VLLM_USE_FLASHINFER_SAMPLER: "0"
+  # Eight instances compile and capture CUDA graphs in parallel on one node.
+  VLLM_ENGINE_READY_TIMEOUT_S: "1200"
+
+command: |
+  set -eo pipefail
+  # AIR may inherit this obsolete setting; Hub 2.x uses Xet for downloads.
+  unset HF_HUB_ENABLE_HF_TRANSFER
+  python "$CODE_SOURCE_PATH/disagg_benchmark.py"
+
+max_retries: 0
+# Each layout starts 8 instances, runs the request stream, and tears down.
+timeout_minutes: 90
+
+parameters:
+  # Public and ungated (Apache-2.0). Each instance is one H100 with TP=1.
+  model_name: Qwen/Qwen3-8B
+  # Prefill instances on GPUs 0..P-1. The other 8 - P GPUs run decode instances.
+  prefill_instances: 3
+  # Open-loop Poisson arrivals, requests per second, for all instances combined.
+  arrival_rate: 24.0
+  # The stream has arrival_rate * duration_s requests.
+  duration_s: 150.0
+  # Fraction of requests with a long prompt. The rest have a short prompt.
+  long_fraction: 0.2
+  short_prompt_tokens: 256
+  long_prompt_tokens: 4096
+  # Fixed output length. ignore_eos keeps it identical across layouts.
+  max_output_tokens: 256
+  max_model_len: 8192
+  gpu_memory_utilization: 0.85
+  max_num_batched_tokens: 8192
+  max_num_seqs: 256
+  # Startup budget per layout, for all instances to answer /health.
+  startup_timeout_s: 900
+  seed: 0
+  # Requires access to this existing volume; replace it with another writable volume if needed.
+  output_root: /Volumes/main/default/air_examples/vllm-disaggregated-prefill-decode-8xh100
