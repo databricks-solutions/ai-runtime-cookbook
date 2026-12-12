@@ -11,6 +11,10 @@ environment:
     # Same pins as the modelopt-nvfp4-vllm-batch-inference-b300 recipe, which runs ModelOpt 0.48.0
     # and vLLM 0.33.0 together on B300. accelerate is the launcher for the FSDP2 QAD run.
     - vllm==0.33.0
+    # vLLM pulls this in unpinned. From 13.5.79 the wheel puts its own nvcc on PATH ahead of the
+    # system nvcc, and FlashInfer's kernel build then fails because that nvcc does not match the
+    # CUDA 13.0 headers PyTorch installs.
+    - nvidia-cuda-nvcc==13.5.37
     # vLLM resolves this PyTorch version; the training scripts import it directly.
     - torch==2.14.0
     - nvidia-modelopt[hf]==0.48.0
