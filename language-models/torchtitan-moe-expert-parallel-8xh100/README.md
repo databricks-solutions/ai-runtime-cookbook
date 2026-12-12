@@ -4,6 +4,10 @@ This recipe pretrains a mixture-of-experts (MoE) language model from scratch on 
 
 Experts are split across the 8 GPUs with expert parallelism (EP=8, 16 experts per GPU per layer), and tokens move between GPUs with all-to-all communication. The rest of the model is sharded with FSDP. The run trains for 100 steps (64K tokens per step) and takes about 3 minutes.
 
+## Before you run
+
+The run writes to `/Volumes/main/default/air_examples/torchtitan-moe-expert-parallel-8xh100`, the default `OUTPUT_ROOT` in `workload.yaml`. That volume must exist and be writable. To use another volume, change `OUTPUT_ROOT`.
+
 ## Run
 
 ```bash
