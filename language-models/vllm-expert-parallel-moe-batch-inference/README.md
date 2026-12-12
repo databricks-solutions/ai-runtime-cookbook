@@ -2,7 +2,7 @@
 
 This recipe runs offline batch generation with [vLLM](https://github.com/vllm-project/vllm) 0.34.0 on [`zai-org/GLM-5.3-Flash`](https://huggingface.co/zai-org/GLM-5.3-Flash), a mixture-of-experts (MoE) model with 320B total parameters and 18B active per token, on one 8x H100 node. It runs the same 1,000 prompts under two parallel layouts and compares them: tensor parallel 8 (TP8), and data parallel 8 with expert parallel 8 (DP8+EP8). Expert parallelism (EP) spreads each MoE layer's experts across GPUs, so no single GPU holds a full copy of the experts.
 
-The validated run took about 26 minutes in the container, including a 3-minute checkpoint download. Model startup takes most of the rest.
+The two validated runs took 25 to 26 minutes in the container, including a 2- to 3-minute checkpoint download. Model startup takes most of the rest.
 
 ## Before you run
 
@@ -31,13 +31,15 @@ For each layout, the run writes `generations.parquet` (the prompt, the output te
 
 The checkpoint revision is `46a050bec13002ad29ee795c16e61cf4fa3c4a9c`, the main-branch commit that the download stage logs. The safetensors weights are 305.8 GiB in 74 files.
 
-Results from the validated run on one `GPU_8xH100` node with the default parameters: 1000 Alpaca prompts, up to 512 new tokens each, greedy decoding.
+Results from two validated runs on one `GPU_8xH100` node with the default parameters: 1000 Alpaca prompts, up to 512 new tokens each, greedy decoding.
 
-| Layout | Output tokens | Output tokens/s | Generation time (s) | Startup (s) | Engines | KV-cache tokens (log, per engine) |
-|---|---|---|---|---|---|---|
-| TP8 | 226,723 | 5,366 | 42.3 | 819 | 1 | 867,737 |
-| DP8+EP8 | 224,624 | 2,960 | 75.9 | 307 | 8 | 80,457 |
+| Run | Layout | Output tokens | Output tokens/s | Generation time (s) | Startup (s) | Engines | KV-cache tokens (log, per engine) |
+|---|---|---|---|---|---|---|---|
+| 1 | TP8 | 226,723 | 5,366 | 42.3 | 819 | 1 | 867,737 |
+| 1 | DP8+EP8 | 224,624 | 2,960 | 75.9 | 307 | 8 | 80,457 |
+| 2 | TP8 | 225,629 | 4,969 | 45.4 | 826 | 1 | 867,737 |
+| 2 | DP8+EP8 | 225,259 | 2,912 | 77.3 | 314 | 8 | 80,457 |
 
-TP8 generated about 1.8 times as many output tokens per second as DP8+EP8 in this run.
+TP8 generated about 1.8 times as many output tokens per second as DP8+EP8 in run 1 and about 1.7 times as many in run 2.
 
-Greedy decoding gave identical outputs for 13.1% of prompts across the two layouts. Compare throughput, not text, across layouts.
+Greedy decoding gave identical outputs for 13.1% of prompts across the two layouts in run 1 and 14.5% in run 2. Compare throughput, not text, across layouts.
