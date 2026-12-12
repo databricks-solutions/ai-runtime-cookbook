@@ -1,6 +1,6 @@
 # Fine-tune an embedding model for retrieval
 
-This recipe fine-tunes [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) with Sentence Transformers 6 on the FiQA financial question-answering benchmark from [BEIR](https://huggingface.co/BeIR/fiqa). It compares the base and fine-tuned embedders on held-out test queries with nDCG@10 and Recall@100, on one A10 GPU. The cookbook's [text-embeddings-qwen3-search](../text-embeddings-qwen3-search/) recipe covers inference-only embeddings; this recipe covers the fine-tuning side.
+This recipe fine-tunes [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) with Sentence Transformers 6 on the FiQA financial question-answering benchmark from [BEIR](https://huggingface.co/datasets/BeIR/fiqa). It compares the base and fine-tuned embedders on held-out test queries with nDCG@10 and Recall@100, on one A10 GPU. The cookbook's [text-embeddings-qwen3-search](../text-embeddings-qwen3-search/) recipe covers inference-only embeddings; this recipe covers the fine-tuning side.
 
 The embedder is a bi-encoder: it encodes each question and each document separately, so the whole corpus can be encoded once and searched with vector similarity.
 
