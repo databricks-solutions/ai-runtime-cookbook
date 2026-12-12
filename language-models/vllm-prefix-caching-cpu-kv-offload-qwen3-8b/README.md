@@ -30,4 +30,6 @@ Hit rates are the change in vLLM's counters over each stream. The CPU (external)
 | `prefix_gpu` | 593.0 | 86.3 | 356.4 | 433.7 | 31.3% | n/a |
 | `prefix_cpu_offload` | 1182.7 | 43.3 | 153.0 | 205.9 | 31.6% | 90.5% |
 
+The run writes `results.json`, `results.csv` and `config.json` to `<output_root>/<MLFLOW_RUN_ID>/`, along with each configuration's server log (`<configuration>_server.log`) and its `vllm bench serve` result (`<configuration>/bench.json`). The metrics in the table are logged to the AIR MLflow run, prefixed with the configuration name, for example `prefix_cpu_offload/output_throughput`.
+
 The table is from one run. `vllm bench serve` reports each mean and median without a standard error.
