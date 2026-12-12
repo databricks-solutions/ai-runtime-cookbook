@@ -7,6 +7,10 @@ environment:
   version: "6"
   dependencies:
     - vllm==0.34.0
+    # vLLM pulls this in unpinned. From 13.5.79 the wheel puts its own nvcc on PATH ahead of the
+    # system nvcc, and vLLM's DeepGEMM kernel build then fails because that nvcc does not match the
+    # CUDA 13.0 headers PyTorch installs.
+    - nvidia-cuda-nvcc==13.5.37
     - torch==2.14.0
     # Newer fsspec breaks load_dataset here ("HfFileSystem.find() got multiple values for keyword argument 'maxdepth'").
     - datasets==5.2.0
