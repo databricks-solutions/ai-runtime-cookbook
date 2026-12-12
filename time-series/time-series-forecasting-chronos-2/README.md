@@ -1,6 +1,6 @@
 # Time-series forecasting with Chronos-2
 
-Use [amazon/chronos-2](https://huggingface.co/amazon/chronos-2) to batch 16 daily forecasts of German electricity prices from the public [Chronos quickstart dataset](https://github.com/amazon-science/chronos-forecasting#quick-start) on one A10 GPU. Each forecast predicts 24 hourly prices from up to 2,048 earlier observations, without fine-tuning.
+Use [amazon/chronos-2](https://huggingface.co/amazon/chronos-2) to batch 16 daily forecasts of German electricity prices from the public [Chronos-2 quickstart dataset](https://github.com/amazon-science/chronos-forecasting/blob/main/notebooks/chronos-2-quickstart.ipynb) on one A10 GPU. Each forecast predicts 24 hourly prices from up to 2,048 earlier observations, without fine-tuning.
 
 The final 16 days form non-overlapping evaluation windows. Each day's context ends before its forecast starts; later forecast origins can use observations from earlier days, as in a rolling daily backtest. Cross-learning is disabled so separate forecast tasks cannot share later observations.
 
