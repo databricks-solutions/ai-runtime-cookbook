@@ -4,7 +4,7 @@
 experiment_name: air-torchtitan-qwen3-moe-ep
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     # torchtitan 0.4.0 is aligned with PyTorch 2.15.
     - torch==2.15.0
@@ -13,7 +13,10 @@ environment:
     - datasets==4.7.0
     - huggingface_hub==1.33.0
     - fsspec==2026.2.0
-    - mlflow-skinny==3.8.1
+    - mlflow-skinny==3.12.0
+    # torch.utils.tensorboard, which torchtitan imports, needs tensorboard. 2.22.0 is built
+    # against protobuf 6.33.6 and fails to import with the environment's protobuf 6.33.5.
+    - tensorboard==2.21.0
 
 compute:
   num_accelerators: 8
