@@ -1,7 +1,7 @@
 experiment_name: air-image-classification-vit-parallel-writes
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     - torch==2.14.1
     - transformers==4.57.1
