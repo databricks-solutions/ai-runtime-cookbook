@@ -1,7 +1,7 @@
 experiment_name: air-modernbert-agnews-ddp
 
 environment:
-  version: '5'
+  version: '6'
   dependencies:
     - transformers==5.16.1
     - datasets==5.0.1
