@@ -1,7 +1,7 @@
 experiment_name: ray-tune-xgboost-covertype
 
 environment:
-  version: "databricks_ai_v5"
+  version: "databricks_ai_v6"
   dependencies:
     - xgboost==3.0.4
     - scikit-learn==1.6.1
