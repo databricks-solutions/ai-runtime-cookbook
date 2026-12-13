@@ -1,7 +1,7 @@
 experiment_name: air-video-action-classification
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     # Keep PyTorch and torchvision versions compatible.
     - torch==2.9.0
