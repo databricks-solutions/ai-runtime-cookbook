@@ -3,6 +3,8 @@ experiment_name: air-image-classification-finetune-dinov3
 environment:
   version: "6"
   dependencies:
+    - torch==2.15.0
+    - torchvision==0.29.2
     - timm==1.0.30
     - scipy==1.16.2  # torchvision's Flowers102 reads the label .mat files with scipy.
 
