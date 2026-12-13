@@ -1,9 +1,9 @@
 experiment_name: ray-tune-qwen-lora
 
 environment:
-  version: "databricks_ai_v5"
+  version: "databricks_ai_v6"
   dependencies:
-    - peft==0.17.0
+    - peft==0.19.1
     - fsspec==2026.6.0
 
 compute:
