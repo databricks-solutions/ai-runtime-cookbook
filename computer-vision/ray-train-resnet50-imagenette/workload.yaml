@@ -1,7 +1,7 @@
 experiment_name: ray-train-image-classification
 
 environment:
-  version: "databricks_ai_v5"
+  version: "databricks_ai_v6"
   dependencies: []
 
 # 2 A10 nodes, one GPU each. Ray Train launches one worker per GPU.
