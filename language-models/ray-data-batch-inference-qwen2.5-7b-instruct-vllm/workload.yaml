@@ -1,7 +1,7 @@
 experiment_name: ray-data-qwen-batch-inference
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     - ray[data]==2.56.1
     - vllm==0.11.0
