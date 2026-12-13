@@ -4,7 +4,7 @@
 experiment_name: air-unsloth-gpt-oss-20b-qlora
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     # Unsloth pins its own compatible transformers, TRL and datasets ranges.
     - torch==2.14.1
@@ -14,7 +14,7 @@ environment:
     - datasets==4.8.5
     - huggingface_hub==1.33.0
     - fsspec==2026.2.0
-    - mlflow-skinny==3.8.1
+    - mlflow-skinny==3.12.0
 
 compute:
   num_accelerators: 1
