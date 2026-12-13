@@ -5,14 +5,14 @@
 experiment_name: air-lerobot-smolvla-so100
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     - torch==2.14.1
     - lerobot[smolvla,dataset]==0.7.0
     - datasets==5.2.0
     - huggingface_hub==2.4.0
     - fsspec==2026.9.0
-    - mlflow-skinny==3.8.1
+    - mlflow-skinny==3.12.0
     # LeRobot needs opencv-python-headless < 4.14. Its manylinux_2_28 wheels bundle an
     # OpenSSL build that aborts with "FATAL FIPS SELFTEST FAILURE" on AI Runtime,
     # so pin the x86_64 manylinux2014 wheel, which bundles a compatible OpenSSL.
