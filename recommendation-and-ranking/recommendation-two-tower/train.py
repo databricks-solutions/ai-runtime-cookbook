@@ -29,10 +29,9 @@ def load_ratings(p):
     archive = root / "ml-1m.zip"
     if not archive.exists():
         temporary = archive.with_suffix(".partial")
-        # The environment's system CA store lacks the root that files.grouplens.org chains to; certifi has it.
+        # AIR environment 6's CA store lacks the root that files.grouplens.org chains to; certifi has it.
         context = ssl.create_default_context(cafile=certifi.where())
-        download = urllib.request.urlopen(p["dataset_url"], timeout=120, context=context)
-        with download as response, temporary.open("wb") as out:
+        with urllib.request.urlopen(p["dataset_url"], timeout=120, context=context) as response, temporary.open("wb") as out:
             shutil.copyfileobj(response, out)
         temporary.replace(archive)
     with zipfile.ZipFile(archive) as source, source.open("ml-1m/ratings.dat") as handle:
