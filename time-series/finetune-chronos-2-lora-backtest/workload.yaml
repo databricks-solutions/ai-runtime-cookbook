@@ -1,7 +1,7 @@
 experiment_name: air-finetune-chronos-2-lora-backtest
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     - chronos-forecasting==2.3.2
     # peft is an optional extra of chronos-forecasting; without it, fit() warns and falls back to full fine-tuning.
