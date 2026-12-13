@@ -1,6 +1,6 @@
 # Time-series forecasting with Chronos-3
 
-Use [amazon/chronos-3-base](https://huggingface.co/amazon/chronos-3-base) to batch 16 daily forecasts of German electricity prices from the public [Chronos-3 quickstart dataset](https://github.com/amazon-science/chronos-forecasting/blob/main/notebooks/chronos-3-quickstart.ipynb) on one A10 GPU. Each forecast predicts 24 hourly prices from up to 2,048 earlier observations, without fine-tuning.
+Use [amazon/chronos-3-base](https://huggingface.co/amazon/chronos-3-base) to batch 16 daily forecasts of German electricity prices from the public [Chronos-3 quickstart dataset](https://github.com/amazon-science/chronos-forecasting/blob/main/notebooks/chronos-3-quickstart.ipynb) on one A10 GPU. Each forecast predicts 24 hourly prices from up to 32,768 earlier observations, without fine-tuning. The context length is the chronos-3-base default: it fits on one A10, and a 2,048-observation context was less accurate on this data.
 
 The final 16 days form non-overlapping evaluation windows. Each day's context ends before its forecast starts; later forecast origins can use observations from earlier days, as in a rolling daily backtest. Cross-learning is disabled so separate forecast tasks cannot share later observations.
 

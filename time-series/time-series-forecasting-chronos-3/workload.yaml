@@ -23,7 +23,7 @@ parameters:
   data_url: https://autogluon.s3.amazonaws.com/datasets/timeseries/electricity_price/train.parquet
   prediction_length: 24
   num_windows: 16  # Batch 16 consecutive daily forecast origins per input series.
-  context_length: 2048
+  context_length: 32768  # chronos-3-base's default context length.
   batch_size: 8
   seasonal_period: 24
   # Requires access to this existing volume; replace it with another writable volume if needed.
