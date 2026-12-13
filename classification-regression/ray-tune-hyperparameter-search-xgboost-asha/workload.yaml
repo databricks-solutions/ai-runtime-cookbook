@@ -1,10 +1,8 @@
 experiment_name: ray-tune-xgboost-covertype
 
+# databricks_ai_v6 provides Ray 2.56 (with the Tune extra), XGBoost 3.2 (CUDA 13 build) and scikit-learn 1.7.
 environment:
   version: "databricks_ai_v6"
-  dependencies:
-    - xgboost==3.0.4
-    - scikit-learn==1.6.1
 
 # 4 nodes x 1 A10 GPU = a 4-GPU Ray cluster; Ray Tune runs one trial per GPU.
 compute:
