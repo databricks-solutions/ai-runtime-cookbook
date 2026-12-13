@@ -1,7 +1,7 @@
 experiment_name: sft-qwen3-8b-invoice-deepspeed
 
 environment:
-  version: '5'
+  version: '6'
   dependencies:
     # Pinned to a validated pair: transformers 5.x removed `warmup_ratio`,
     # and trl 1.13.0 is the release verified against transformers 5.17.0.
