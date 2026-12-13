@@ -3,6 +3,7 @@ experiment_name: ray-core-hello-world
 environment:
   version: "6"
   dependencies:
+    # Standard environment 6 does not include Ray, so the recipe installs it.
     - "ray[default]==2.56.1"
 
 compute:
