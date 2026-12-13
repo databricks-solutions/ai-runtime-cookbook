@@ -2,7 +2,7 @@
 
 This recipe asks whether fine-tuning a time-series foundation model beats zero-shot forecasting on one dataset. It compares [amazon/chronos-2](https://huggingface.co/amazon/chronos-2) with a LoRA fine-tune and a full fine-tune, using `Chronos2Pipeline.fit()`. All three are scored on the same 14 daily origins for 320 hourly electricity series, on one A10 GPU.
 
-The existing [zero-shot Chronos-2 recipe](../time-series-forecasting-chronos-2/) covers forecasting without fine-tuning. This recipe covers the decision after that: whether to fine-tune, and which mode to use.
+The [zero-shot forecasting recipe](../time-series-forecasting-chronos-3/) covers forecasting without fine-tuning, and uses the newer Chronos-3. This recipe stays on Chronos-2 because `chronos-forecasting` 3.0.0 does not support fine-tuning Chronos-3. It covers the decision after zero-shot: whether to fine-tune, and which mode to use.
 
 Data comes from the `monash_electricity_hourly` config of [autogluon/chronos_datasets](https://huggingface.co/datasets/autogluon/chronos_datasets), licensed CC BY 4.0. It has 321 hourly client series of 26,304 points each. One series is dropped because its MASE scale (defined under Metrics below) is zero, which leaves 320 series.
 

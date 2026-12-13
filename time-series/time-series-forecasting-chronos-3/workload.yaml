@@ -1,9 +1,9 @@
-experiment_name: air-time-series-forecasting-chronos-2
+experiment_name: air-time-series-forecasting-chronos-3
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
-    - chronos-forecasting==2.3.2
+    - chronos-forecasting==3.0.0
 
 compute:
   num_accelerators: 1
@@ -18,7 +18,7 @@ max_retries: 0
 timeout_minutes: 30
 
 parameters:
-  model_name: amazon/chronos-2
+  model_name: amazon/chronos-3-base
   # Public electricity-price sample used by the upstream Chronos quickstart.
   data_url: https://autogluon.s3.amazonaws.com/datasets/timeseries/electricity_price/train.parquet
   prediction_length: 24
@@ -27,4 +27,4 @@ parameters:
   batch_size: 8
   seasonal_period: 24
   # Requires access to this existing volume; replace it with another writable volume if needed.
-  output_root: /Volumes/main/default/air_examples/time-series-forecasting-chronos-2
+  output_root: /Volumes/main/default/air_examples/time-series-forecasting-chronos-3

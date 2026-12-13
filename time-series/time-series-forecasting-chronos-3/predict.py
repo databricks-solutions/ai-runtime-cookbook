@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Batch forecast electricity prices with Chronos-2, without fine-tuning."""
+"""Batch forecast electricity prices with Chronos-3, without fine-tuning."""
 
 import json
 import os
@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import torch
 import yaml
-from chronos import Chronos2Pipeline
+from chronos import Chronos3Pipeline
 
 
 def split_history(data, horizon, context_length, seasonal_period, num_windows):
@@ -77,7 +77,7 @@ def main():
 
     with mlflow.start_run(run_id=run_id):
         mlflow.log_params({**p, "forecast_tasks": context["id"].nunique(), "cross_learning": False})
-        pipeline = Chronos2Pipeline.from_pretrained(p["model_name"], device_map="cuda")
+        pipeline = Chronos3Pipeline.from_pretrained(p["model_name"], device_map="cuda")
         torch.cuda.synchronize()
         started = time.perf_counter()
         # Only historical target values enter the model. No held-out values or covariates.
