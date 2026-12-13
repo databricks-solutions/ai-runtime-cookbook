@@ -1,7 +1,7 @@
 experiment_name: ray-data-hello-world
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     # Ray Data 2.56 warns at once that a short pipeline may hang. 2.57 warns only after an operator waits 60 s.
     - "ray[data]==2.57.1"
