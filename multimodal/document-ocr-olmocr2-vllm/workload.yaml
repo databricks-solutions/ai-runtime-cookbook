@@ -4,14 +4,15 @@
 experiment_name: air-olmocr2-pdf-to-markdown
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     - vllm==0.33.0
     - transformers==5.20.2
     - pypdfium2==5.15.2
     # vLLM's transformers release needs huggingface_hub >= 1.31, newer than the environment's.
     - huggingface_hub==2.4.0
-    - mlflow-skinny==3.8.1
+    # vllm needs starlette >= 1.0.1, which the environment's mlflow-skinny 3.12.0 does not allow.
+    - mlflow-skinny==3.13.0
     # vllm needs opencv-python-headless>=4.13. Its manylinux_2_28 wheels bundle an
     # OpenSSL build that aborts with "FATAL FIPS SELFTEST FAILURE" on AI Runtime,
     # so pin the x86_64 manylinux2014 wheel, which bundles a compatible OpenSSL.
