@@ -1,7 +1,7 @@
 experiment_name: air-object-detection-autolabel-rf-detr
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     - rfdetr[train]==1.12.1
     - transformers==5.20.2
