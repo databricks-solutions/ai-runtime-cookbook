@@ -1,7 +1,7 @@
 experiment_name: ray-core-hello-world
 
 environment:
-  version: "5"
+  version: "6"
   dependencies:
     - "ray[default]==2.56.1"
 
